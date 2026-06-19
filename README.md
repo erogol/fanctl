@@ -1,5 +1,7 @@
 # fanctl
 
+[![Made with KeCHe](https://img.shields.io/badge/made_with-KeCHe-8A2BE2)](https://erogol.com)
+
 `fanctl` is a small macOS fan-control CLI for Apple Silicon Macs.
 
 It provides:
