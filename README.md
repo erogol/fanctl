@@ -13,7 +13,7 @@ It provides:
 - temperature sensor discovery
 - daemon-managed temperature-driven profiles
 
-The project is intentionally boring: SwiftPM, no GUI, no menu bar, no cloud, no telemetry.
+The project is intentionally boring: SwiftPM, no cloud, no telemetry. The CLI is the primary interface; an optional native SwiftUI menu bar app (`fanctl-ui`) is a thin read-mostly client over the same daemon socket.
 
 > Status: personal prototype. It works on the author's Mac, but AppleSMC keys and write behavior can vary by model and macOS version. Read the safety notes before using write commands.
 
@@ -172,9 +172,31 @@ To open a visible fixture preview window (useful for screenshots and testing):
 .build/debug/fanctl-ui --fixture-window
 ```
 
+### Fixture flags (debug/QA only)
+
+Fixture mode uses a read-only in-memory transport and never opens the production
+socket for writes, so it is safe for screenshots and UI QA.
+
+| Flag | Values | Purpose |
+|---|---|---|
+| `--fixture <state>` | `normal`, `manual`, `profile`, `hot`, `disconnected`, `no-sensors`, `loading` | Select the canned data state |
+| `FANCTL_FIXTURE=<state>` | same as above | Environment equivalent of `--fixture` |
+| `--fixture-window` | none | Show the popover in a plain visible window |
+| `--fixture-dashboard <size>` | `default` (700x620), `minimum` (540x480) | Open the dashboard at a fixed size |
+| `--fixture-settings <mode>` | `light`, `dark` | Open the Settings window in a forced appearance |
+| `--fixture-manual-controls` | none | Present the manual-controls sheet |
+| `--fixture-scroll-bottom` | none | Scroll the dashboard to its bottom section |
+
+Example:
+
+```
+.build/debug/fanctl-ui --fixture no-sensors --fixture-window
+.build/debug/fanctl-ui --fixture normal --fixture-dashboard minimum
+```
+
 ### Launch (with daemon)
 
-When  is running on the default socket, the app connects automatically and shows real fan data:
+When `fanctld` is running on the default socket, the app connects automatically and shows real fan data:
 
 ```bash
 sudo .build/debug/fanctld &
