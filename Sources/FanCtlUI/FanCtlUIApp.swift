@@ -145,11 +145,14 @@ struct FanCtlUIApp: App {
         )
         window.title = "fanctl Dashboard Fixture"
         window.contentView = hostingView
+        window.contentMinSize = contentSize
+        window.contentMaxSize = contentSize
         window.setContentSize(contentSize)
         window.center()
         fixtureDashboardWindow = window
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+        window.setContentSize(contentSize)
 
         Task { await model.fetchAll() }
     }

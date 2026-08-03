@@ -455,6 +455,16 @@ final class FixtureTransportTests: XCTestCase {
         XCTAssertTrue(status.contains("mode manual"))
     }
 
+    func testProfileFixtureReportsActiveProfile() async throws {
+        let t = FixtureTransport(state: .profile)
+        let status = try await t.send(.status)
+        guard case .success(let parsed) = StatusParser.parse(status) else {
+            return XCTFail("profile fixture status failed to parse")
+        }
+        XCTAssertEqual(parsed.activeProfile, .balanced)
+        XCTAssertFalse(parsed.fans.isEmpty)
+    }
+
     func testHotFixtureReturnsHighTemp() async throws {
         let t = FixtureTransport(state: .hot)
         let sensors = try await t.send(.sensors)

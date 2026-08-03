@@ -5,6 +5,7 @@ import FanCtlCore
 public enum FixtureState: String, CaseIterable {
     case normal
     case manual
+    case profile
     case hot
     case disconnected
     case noSensors = "no-sensors"
@@ -46,6 +47,12 @@ public final class FixtureTransport: FanTransport {
             return """
             Fan 0: 3150 RPM (target 3200, min 1200, max 5500, mode manual)
             Fan 1: 3180 RPM (target 3200, min 1200, max 5500, mode manual)
+            """
+        case .profile:
+            return """
+            Fan 0: 2760 RPM (target 2760, min 1200, max 5500, mode auto)
+            Fan 1: 2810 RPM (target 2810, min 1200, max 5500, mode auto)
+            Active profile: balanced
             """
         case .hot:
             return """
