@@ -615,6 +615,55 @@ final class PartialDataTests: XCTestCase {
         // After retry, error should be cleared
         XCTAssertNil(err)
     }
+
+    // MARK: - Command verification tests
+
+    /// After sending .auto to a manual fixture (write rejected), verify
+    /// the model does not claim the mode changed.
+    func testAutoCommandOnManualFixtureDoesNotClaimSuccess() async throws {
+        let model = await makeModel(fixture: .manual)
+        await model.fetchAll()
+        // Confirm fans are in manual mode
+        let mode = await model.fanStatus?.controlMode
+        XCTAssertNotNil(mode)
+        if case .manual = mode {} else {
+            XCTFail("Expected manual mode before auto command")
+        }
+        // Send auto command — fixture rejects writes, so status stays manual
+        await model.sendCommand(.auto)
+        // Pending command should be cleared after send completes
+        let pending = await model.pendingCommand
+        XCTAssertNil(pending, "Pending command should be cleared after send")
+        // Mode should still be manual (not automatic)
+        let modeAfter = await model.fanStatus?.controlMode
+        if case .manual = modeAfter {} else {
+            XCTFail("Mode should still be manual after rejected write")
+        }
+    }
+
+    /// Normal fixture confirms automatic mode after fetchAll.
+    func testNormalFixtureConfirmsAutomaticMode() async throws {
+        let model = await makeModel(fixture: .normal)
+        await model.fetchAll()
+        let mode = await model.fanStatus?.controlMode
+        if case .automatic = mode {} else {
+            XCTFail("Expected automatic mode in normal fixture")
+        }
+    }
+
+    /// Fixture transport rejects all write commands (close/quit does no daemon write).
+    func testFixtureTransportRejectsAllWriteCommands() async throws {
+        let transport = FixtureTransport(state: .normal)
+        let writeRequests: [DaemonRequest] = [.auto, .max, .set(2000), .profile(.quiet)]
+        for request in writeRequests {
+            do {
+                _ = try await transport.send(request)
+                XCTFail("Write \(request) should be rejected by fixture transport")
+            } catch {
+                // Expected — fixture rejects all writes
+            }
+        }
+    }
 }
 
 // MARK: - Helpers
