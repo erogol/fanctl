@@ -88,7 +88,13 @@ struct MenuBarView: View {
         .task {
             guard !didStart else { return }
             didStart = true
-            model.start()
+            if ProcessInfo.processInfo.arguments.contains("--fixture-manual-controls") {
+                await model.fetchAll()
+                showManualControls = true
+                model.startPolling()
+            } else {
+                model.start()
+            }
             if settings.showDashboardAtLaunch {
                 openWindow(id: "dashboard")
             }

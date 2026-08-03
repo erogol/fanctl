@@ -141,9 +141,12 @@ struct ManualControlsSheet: View {
                     .multilineTextAlignment(.center)
                     .frame(width: 90)
                     .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("Target RPM")
 
                 Stepper("", value: $targetRPM, in: range, step: 50)
                     .labelsHidden()
+                    .accessibilityLabel("Target RPM")
+                    .accessibilityValue("\(targetRPM) RPM")
             }
 
             // Percentage shortcuts

@@ -57,6 +57,7 @@ struct DashboardView: View {
             Circle()
                 .fill(badgeColor)
                 .frame(width: 7, height: 7)
+                .accessibilityHidden(true)
             Text(connectionLabel)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -182,63 +183,81 @@ struct DashboardView: View {
     @ViewBuilder
     private var controlSection: some View {
         GroupBox("Control") {
-            VStack(alignment: .leading, spacing: 12) {
-                // Return to Auto (shown when non-automatic)
-                if let mode = model.fanStatus?.controlMode, mode.isNonAutomatic {
-                    Button {
-                        Task { await model.sendCommand(.auto) }
-                    } label: {
-                        HStack {
-                            if model.pendingCommand == .auto {
-                                ProgressView().scaleEffect(0.8)
+            if case .connecting = model.connectionState {
+                ProgressView("Connecting…")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+            } else {
+                VStack(alignment: .leading, spacing: 12) {
+                    // Return to Auto (shown when non-automatic)
+                    if let mode = model.fanStatus?.controlMode, mode.isNonAutomatic {
+                        Button {
+                            Task { await model.sendCommand(.auto) }
+                        } label: {
+                            HStack {
+                                if model.pendingCommand == .auto {
+                                    ProgressView().scaleEffect(0.8)
+                                }
+                                Text("Return to Automatic Control")
+                                    .frame(maxWidth: .infinity)
                             }
-                            Text("Return to Automatic Control")
-                                .frame(maxWidth: .infinity)
                         }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!model.isWritable)
+                        .accessibilityHint("Returns all fans to macOS automatic control mode")
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!model.isWritable)
-                    .accessibilityHint("Returns all fans to macOS automatic control mode")
-                }
 
-                // Profiles
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Profiles:")
-                        .font(.subheadline.weight(.medium))
-                    HStack(spacing: 8) {
-                        ForEach(FanProfile.allCases, id: \.rawValue) { profile in
-                            DashboardProfileButton(
-                                profile: profile,
-                                isActive: model.fanStatus?.activeProfile == profile,
-                                isEnabled: model.isWritable && !model.sensorsUnavailable,
-                                isPending: model.pendingCommand == .profile(profile)
-                            ) {
-                                Task { await model.sendCommand(.profile(profile)) }
+                    // Profiles
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Profiles:")
+                            .font(.subheadline.weight(.medium))
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) {
+                                profileButtons
+                            }
+                            .fixedSize(horizontal: true, vertical: false)
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                profileButtons
                             }
                         }
-                    }
-                    Text("Temperature-driven daemon curves. Use 'Return to Automatic Control' to stop any profile.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if model.sensorsUnavailable {
-                        Label("Profiles are disabled when sensor data is unavailable", systemImage: "exclamationmark.triangle")
+                        Text("Temperature-driven daemon curves. Use 'Return to Automatic Control' to stop any profile.")
                             .font(.caption)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(.secondary)
+                        if model.sensorsUnavailable {
+                            Label("Profiles are disabled when sensor data is unavailable", systemImage: "exclamationmark.triangle")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        }
                     }
-                }
 
-                // Command error
-                if let err = model.commandError {
-                    commandErrorView(err)
-                }
+                    // Command error
+                    if let err = model.commandError {
+                        commandErrorView(err)
+                    }
 
-                Button("Manual Controls…") {
-                    showManualControls = true
+                    Button("Manual Controls…") {
+                        showManualControls = true
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(!model.isWritable)
                 }
-                .buttonStyle(.bordered)
-                .disabled(!model.isWritable)
+                .padding(.vertical, 4)
             }
-            .padding(.vertical, 4)
+        }
+    }
+
+    @ViewBuilder
+    private var profileButtons: some View {
+        ForEach(FanProfile.allCases, id: \.rawValue) { profile in
+            DashboardProfileButton(
+                profile: profile,
+                isActive: model.fanStatus?.activeProfile == profile,
+                isEnabled: model.isWritable && !model.sensorsUnavailable,
+                isPending: model.pendingCommand == .profile(profile)
+            ) {
+                Task { await model.sendCommand(.profile(profile)) }
+            }
         }
     }
 
@@ -385,35 +404,66 @@ private struct DashboardFanRow: View {
     let settings: AppSettings
 
     var body: some View {
-        HStack(spacing: 16) {
-            // Name
-            Text("Fan \(fan.index + 1)")
-                .font(.subheadline.weight(.medium))
-                .frame(minWidth: 50, alignment: .leading)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 16) {
+                // Name
+                Text("Fan \(fan.index + 1)")
+                    .font(.subheadline.weight(.medium))
+                    .frame(minWidth: 50, alignment: .leading)
 
-            Spacer()
+                Spacer()
 
-            // RPM + target
-            VStack(alignment: .trailing, spacing: 2) {
-                Text(rpmString(fan.actualRPM))
-                    .font(.system(.body, design: .monospaced))
+                // RPM + target
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(rpmString(fan.actualRPM))
+                        .font(.system(.body, design: .monospaced))
+                    if fan.manualMode, fan.targetRPM != fan.actualRPM {
+                        Text("target \(rpmString(fan.targetRPM))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                // Range
+                Text("\(rpmString(fan.minRPM))–\(rpmString(fan.maxRPM))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                // Mode
+                Text(fan.manualMode ? "Manual" : "Auto")
+                    .font(.caption)
+                    .foregroundStyle(fan.manualMode ? Color.orange : .secondary)
+                    .frame(minWidth: 45, alignment: .trailing)
+            }
+            .frame(minWidth: 560)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Fan \(fan.index + 1)")
+                        .font(.subheadline.weight(.medium))
+                    Spacer()
+                    Text(rpmString(fan.actualRPM))
+                        .font(.system(.body, design: .monospaced))
+                }
+
                 if fan.manualMode, fan.targetRPM != fan.actualRPM {
                     Text("target \(rpmString(fan.targetRPM))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("\(rpmString(fan.minRPM))–\(rpmString(fan.maxRPM))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Text(fan.manualMode ? "Manual" : "Auto")
+                        .font(.caption)
+                        .foregroundStyle(fan.manualMode ? Color.orange : .secondary)
                 }
             }
-
-            // Range
-            Text("\(rpmString(fan.minRPM))–\(rpmString(fan.maxRPM))")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            // Mode
-            Text(fan.manualMode ? "Manual" : "Auto")
-                .font(.caption)
-                .foregroundStyle(fan.manualMode ? Color.orange : .secondary)
-                .frame(minWidth: 45, alignment: .trailing)
         }
         .padding(.vertical, 8)
         .padding(.horizontal, 4)
