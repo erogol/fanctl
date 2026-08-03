@@ -34,6 +34,9 @@ public enum TemperatureUnit: String, CaseIterable, Equatable {
 }
 
 public final class AppSettings: ObservableObject {
+    private static let supportedRefreshIntervals: Set<TimeInterval> = [2.0, 5.0, 10.0]
+    private static let supportedAppearanceSchemes: Set<String> = ["system", "light", "dark"]
+
     private let defaults: UserDefaults
 
     public init(defaults: UserDefaults = .standard) {
@@ -47,10 +50,14 @@ public final class AppSettings: ObservableObject {
 
     public var refreshInterval: TimeInterval {
         get {
-            let v = defaults.double(forKey: Keys.refreshInterval)
-            return v > 0 ? v : 2.0
+            let value = defaults.double(forKey: Keys.refreshInterval)
+            return value.isFinite && Self.supportedRefreshIntervals.contains(value) ? value : 2.0
         }
-        set { defaults.set(newValue, forKey: Keys.refreshInterval); objectWillChange.send() }
+        set {
+            let value = newValue.isFinite && Self.supportedRefreshIntervals.contains(newValue) ? newValue : 2.0
+            defaults.set(value, forKey: Keys.refreshInterval)
+            objectWillChange.send()
+        }
     }
 
     public var temperatureUnit: TemperatureUnit {
@@ -60,8 +67,15 @@ public final class AppSettings: ObservableObject {
 
     // "system", "light", "dark"
     public var appearanceScheme: String {
-        get { defaults.string(forKey: Keys.appearance) ?? "system" }
-        set { defaults.set(newValue, forKey: Keys.appearance); objectWillChange.send() }
+        get {
+            let value = defaults.string(forKey: Keys.appearance)
+            return value.flatMap { Self.supportedAppearanceSchemes.contains($0) ? $0 : nil } ?? "system"
+        }
+        set {
+            let value = Self.supportedAppearanceSchemes.contains(newValue) ? newValue : "system"
+            defaults.set(value, forKey: Keys.appearance)
+            objectWillChange.send()
+        }
     }
 
     public var showDashboardAtLaunch: Bool {

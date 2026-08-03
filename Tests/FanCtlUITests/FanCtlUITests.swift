@@ -278,6 +278,61 @@ final class TemperatureTests: XCTestCase {
     }
 }
 
+// MARK: - App settings tests
+
+final class AppSettingsTests: XCTestCase {
+
+    func testDefaults() {
+        let settings = AppSettings(defaults: makeDefaults())
+
+        XCTAssertEqual(settings.menuBarDisplay, .iconOnly)
+        XCTAssertEqual(settings.refreshInterval, 2.0)
+        XCTAssertEqual(settings.temperatureUnit, .celsius)
+        XCTAssertEqual(settings.appearanceScheme, "system")
+        XCTAssertFalse(settings.showDashboardAtLaunch)
+    }
+
+    func testSupportedValuesPersistAcrossInstances() {
+        let defaults = makeDefaults()
+        let settings = AppSettings(defaults: defaults)
+        settings.menuBarDisplay = .temperatureAndMode
+        settings.refreshInterval = 5.0
+        settings.temperatureUnit = .fahrenheit
+        settings.appearanceScheme = "dark"
+        settings.showDashboardAtLaunch = true
+
+        let reloaded = AppSettings(defaults: defaults)
+        XCTAssertEqual(reloaded.menuBarDisplay, .temperatureAndMode)
+        XCTAssertEqual(reloaded.refreshInterval, 5.0)
+        XCTAssertEqual(reloaded.temperatureUnit, .fahrenheit)
+        XCTAssertEqual(reloaded.appearanceScheme, "dark")
+        XCTAssertTrue(reloaded.showDashboardAtLaunch)
+    }
+
+    func testUnsupportedRefreshAndAppearanceValuesNormalize() {
+        let defaults = makeDefaults()
+        let settings = AppSettings(defaults: defaults)
+        let refreshKey = "fanctl.refreshInterval"
+        let appearanceKey = "fanctl.appearance"
+
+        for value in [Double.nan, 0.0, 3.0] {
+            settings.refreshInterval = value
+            XCTAssertEqual(defaults.double(forKey: refreshKey), 2.0)
+            XCTAssertEqual(settings.refreshInterval, 2.0)
+
+            defaults.set(value, forKey: refreshKey)
+            XCTAssertEqual(AppSettings(defaults: defaults).refreshInterval, 2.0)
+        }
+
+        settings.appearanceScheme = "invalid"
+        XCTAssertEqual(defaults.string(forKey: appearanceKey), "system")
+        XCTAssertEqual(settings.appearanceScheme, "system")
+
+        defaults.set("invalid", forKey: appearanceKey)
+        XCTAssertEqual(AppSettings(defaults: defaults).appearanceScheme, "system")
+    }
+}
+
 // MARK: - Freshness / clock injection tests
 
 final class FreshnessTests: XCTestCase {
