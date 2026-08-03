@@ -7,20 +7,46 @@ struct DashboardView: View {
     @EnvironmentObject var settings: AppSettings
 
     @State private var showManualControls = false
+    @State private var didPresentFixtureManualControls = false
+    @State private var didScrollFixtureToBottom = false
     @State private var searchText = ""
     @State private var sensorSortByTemp = true
 
     var body: some View {
+        ScrollViewReader { proxy in
+            dashboardScroll
+                .task {
+                    guard ProcessInfo.processInfo.arguments.contains("--fixture-scroll-bottom"),
+                          !didScrollFixtureToBottom else { return }
+                    didScrollFixtureToBottom = true
+                    try? await Task.sleep(nanoseconds: 900_000_000)
+                    proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+                }
+        }
+    }
+
+    static let bottomAnchorID = "fanctl.dashboard.bottom"
+
+    private var dashboardScroll: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 overviewSection
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 fansSection
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 controlSection
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 sensorsSection
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 diagnosticsSection
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .id(Self.bottomAnchorID)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
+            .padding(.bottom, 24)
         }
+        .scrollIndicators(.visible)
         .frame(minWidth: 540, minHeight: 480)
         .navigationTitle("fanctl")
         .toolbar { toolbarContent }
@@ -28,6 +54,15 @@ struct DashboardView: View {
             ManualControlsSheet()
                 .environmentObject(model)
                 .environmentObject(settings)
+        }
+        .task {
+            let arguments = ProcessInfo.processInfo.arguments
+            guard arguments.contains("--fixture-dashboard"),
+                  arguments.contains("--fixture-manual-controls"),
+                  !didPresentFixtureManualControls else { return }
+            didPresentFixtureManualControls = true
+            await model.fetchAll()
+            showManualControls = true
         }
     }
 
@@ -94,55 +129,57 @@ struct DashboardView: View {
 
     private var overviewSection: some View {
         GroupBox("Overview") {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 6) {
-                    if let hottest = model.sensorStatus?.hottest {
-                        let descriptor = ThermalDescriptor.from(celsius: hottest.celsius)
-                        HStack(spacing: 8) {
-                            Text(settings.temperatureUnit.display(hottest.celsius))
-                                .font(.system(.title, design: .monospaced).weight(.semibold))
-                                .foregroundStyle(descriptor == .critical ? Color.red : .primary)
-                            Text(descriptor.rawValue)
-                                .font(.subheadline)
-                                .foregroundStyle(thermalColor(descriptor))
-                        }
-                        Text("\(hottest.key) · \(ageLabel(model.sensorStatus.map { model.now.timeIntervalSince($0.timestamp) }))")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } else if case .connecting = model.connectionState {
-                        ProgressView("Connecting…")
-                    } else {
-                        Text("–")
-                            .font(.title)
-                            .foregroundStyle(.secondary)
-                        if model.sensorParseError != nil {
-                            Label("Sensor data unavailable", systemImage: "exclamationmark.triangle")
+            if case .connecting = model.connectionState {
+                ProgressView("Connecting…")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+            } else {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let hottest = model.sensorStatus?.hottest {
+                            let descriptor = ThermalDescriptor.from(celsius: hottest.celsius)
+                            HStack(spacing: 8) {
+                                Text(settings.temperatureUnit.display(hottest.celsius))
+                                    .font(.system(.title, design: .monospaced).weight(.semibold))
+                                    .foregroundStyle(descriptor == .critical ? Color.red : .primary)
+                                Text(descriptor.rawValue)
+                                    .font(.subheadline)
+                                    .foregroundStyle(thermalColor(descriptor))
+                            }
+                            Text("\(hottest.key) · \(ageLabel(model.sensorStatus.map { model.now.timeIntervalSince($0.timestamp) }))")
                                 .font(.caption)
-                                .foregroundStyle(.orange)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("–")
+                                .font(.title)
+                                .foregroundStyle(.secondary)
+                            if model.sensorParseError != nil {
+                                Label("Sensor data unavailable", systemImage: "exclamationmark.triangle")
+                                    .font(.caption)
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                    }
+
+                    Spacer()
+
+                    VStack(alignment: .trailing, spacing: 4) {
+                        if let mode = model.fanStatus?.controlMode {
+                            Text(mode.displayName)
+                                .font(.headline)
+                                .foregroundStyle(mode.isAutomatic ? Color.primary : Color.orange)
+                        } else {
+                            Text("Unknown").font(.headline).foregroundStyle(.secondary)
+                        }
+                        if let age = model.statusAge {
+                            Text("data \(ageLabel(age))")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
                         }
                     }
                 }
-
-                Spacer()
-
-                VStack(alignment: .trailing, spacing: 4) {
-                    if let mode = model.fanStatus?.controlMode {
-                        Text(mode.displayName)
-                            .font(.headline)
-                            .foregroundStyle(mode.isAutomatic ? Color.primary : Color.orange)
-                    } else if case .connecting = model.connectionState {
-                        Text("–").font(.headline).foregroundStyle(.secondary)
-                    } else {
-                        Text("Unknown").font(.headline).foregroundStyle(.secondary)
-                    }
-                    if let age = model.statusAge {
-                        Text("data \(ageLabel(age))")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                }
+                .padding(.vertical, 4)
             }
-            .padding(.vertical, 4)
         }
     }
 
@@ -161,7 +198,9 @@ struct DashboardView: View {
                     }
                 }
             } else if case .connecting = model.connectionState {
-                ProgressView().padding()
+                ProgressView("Loading fans…")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
             } else if model.fanStatus != nil {
                 Text("No fans detected on this Mac")
                     .font(.caption)

@@ -133,6 +133,7 @@ struct FanCtlUIApp: App {
             .environmentObject(model)
             .environmentObject(settings)
             .preferredColorScheme(colorScheme(for: settings.appearanceScheme))
+            .frame(width: contentSize.width, height: contentSize.height)
         let hostingView = NSHostingView(rootView: content)
         hostingView.frame = NSRect(origin: .zero, size: contentSize)
 
@@ -187,8 +188,12 @@ struct FanCtlUIApp: App {
     private static func fixtureDashboardSize(from args: [String]) -> NSSize? {
         guard let index = args.firstIndex(of: "--fixture-dashboard"),
               index + 1 < args.count else { return nil }
+        let manualSheet = args.contains("--fixture-manual-controls")
         switch args[index + 1] {
-        case "default": return NSSize(width: 700, height: 620)
+        case "default":
+            return manualSheet
+                ? NSSize(width: 760, height: 700)
+                : NSSize(width: 700, height: 620)
         case "minimum": return NSSize(width: 540, height: 480)
         default: return nil
         }
