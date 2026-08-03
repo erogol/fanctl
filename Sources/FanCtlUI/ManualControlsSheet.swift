@@ -27,7 +27,7 @@ struct ManualControlsSheet: View {
                 .padding()
             }
         }
-        .frame(minWidth: 400, minHeight: 320)
+        .frame(minWidth: 400, idealWidth: 470, minHeight: 430)
         .onAppear { initRPM() }
         .confirmationDialog(
             "Set every fan to its detected maximum?",

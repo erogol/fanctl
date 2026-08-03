@@ -154,7 +154,7 @@ struct FanCtlUIApp: App {
     }
 
     private static func showFixtureSettings(settings: AppSettings, appearance: String) {
-        let contentSize = NSSize(width: 480, height: 360)
+        let contentSize = NSSize(width: 480, height: 430)
         let content = SettingsView()
             .environmentObject(AppModel(
                 transport: FixtureTransport(state: .disconnected),
