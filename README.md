@@ -148,6 +148,80 @@ Logs:
 tail -f /var/log/fanctld.log
 ```
 
+## macOS UI App
+
+fanctl includes a native SwiftUI menu-bar app with a dashboard window, manual fan controls, and settings.
+
+### Build
+
+```bash
+swift build --product fanctl-ui
+```
+
+### Launch (fixture/demo mode)
+
+The app runs in fixture mode by default when no daemon is running. This shows sample fan and sensor data without touching real hardware:
+
+```bash
+.build/debug/fanctl-ui
+```
+
+To open a visible fixture preview window (useful for screenshots and testing):
+
+```bash
+.build/debug/fanctl-ui --fixture-window
+```
+
+### Launch (with daemon)
+
+When  is running on the default socket, the app connects automatically and shows real fan data:
+
+```bash
+sudo .build/debug/fanctld &
+.build/debug/fanctl-ui
+```
+
+### Features
+
+- Menu-bar popover with fan status, temperature, and profile controls
+- Dashboard window with overview, fan details, sensor readings, and diagnostics
+- Manual controls sheet for fixed RPM and maximum speed
+- Settings for menu-bar display mode, refresh interval, temperature unit, and appearance
+- Light/dark mode support
+- Keyboard shortcuts (Cmd+R to refresh, Esc to close sheets)
+- Full accessibility labels for VoiceOver
+- Connection states: connecting, connected, stale, disconnected
+- Error states: connection errors, command errors, no-sensors, partial data
+- Deterministic fixture mode for testing without hardware
+
+### Creating an .app bundle
+
+```bash
+swift build --product fanctl-ui -c release
+mkdir -p fanctl-ui.app/Contents/MacOS
+cp .build/release/fanctl-ui fanctl-ui.app/Contents/MacOS/
+cat > fanctl-ui.app/Contents/Info.plist <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key>
+    <string>fanctl-ui</string>
+    <key>CFBundleIdentifier</key>
+    <string>io.github.fanctl.ui</string>
+    <key>CFBundleName</key>
+    <string>fanctl</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSUIElement</key>
+    <true/>
+</dict>
+</plist>
+EOF
+```
+
+ keeps the app as a menu-bar-only agent (no Dock icon).
+
 ## Safety notes
 
 This tool writes private AppleSMC fan keys. That is inherently unofficial.
@@ -214,6 +288,8 @@ Main modules:
 - `FanCtlCLI`: user CLI
 - `FanCtlDaemon`: root daemon and socket server
 - `FanCtlSelfTest`: no-hardware fake-backend test executable
+- `FanCtlUI`: SwiftUI menu-bar app (dashboard, manual controls, settings)
+- `FanCtlUILib`: UI model, parsers, transport, fixtures (shared with tests)
 
 ## Credits
 

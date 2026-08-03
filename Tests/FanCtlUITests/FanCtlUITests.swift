@@ -508,6 +508,115 @@ final class AppModelStateTests: XCTestCase {
     }
 }
 
+// MARK: - Race condition tests
+
+final class CommandSerializationTests: XCTestCase {
+
+    @MainActor
+    private func makeModel(fixture: FixtureState) -> AppModel {
+        let transport = FixtureTransport(state: fixture)
+        let settings = AppSettings(defaults: makeDefaults())
+        return AppModel(transport: transport, settings: settings)
+    }
+
+    func testPendingCommandBlocksSecondCommand() async throws {
+        let model = await makeModel(fixture: .normal)
+        await model.fetchAll()
+        // Simulate a pending command by setting it directly
+        await MainActor.run { model.pendingCommand = .auto }
+        let writable = await model.isWritable
+        // isWritable should be false because pendingCommand is non-nil
+        XCTAssertFalse(writable, "isWritable must be false when a command is pending")
+    }
+
+    func testSendCommandWhilePendingIsIgnored() async throws {
+        let model = await makeModel(fixture: .normal)
+        await model.fetchAll()
+        // Set a pending command
+        await MainActor.run { model.pendingCommand = .set(3000) }
+        // Attempt another command - should be silently ignored
+        await model.sendCommand(.auto)
+        // The original pending command should still be .set(3000), not .auto
+        let pending = await model.pendingCommand
+        XCTAssertEqual(pending, .set(3000), "Second command must not overwrite pending command")
+    }
+
+    func testIsWritableFalseWhenNoFans() async throws {
+        let model = await makeModel(fixture: .normal)
+        // Before fetchAll, fanStatus is nil, hasFans is false
+        let writable = await model.isWritable
+        XCTAssertFalse(writable)
+    }
+
+    func testIsWritableFalseWhenDisconnected() async throws {
+        let model = await makeModel(fixture: .disconnected)
+        await model.fetchAll()
+        let writable = await model.isWritable
+        XCTAssertFalse(writable)
+    }
+}
+
+// MARK: - Partial data tests
+
+final class PartialDataTests: XCTestCase {
+
+    @MainActor
+    private func makeModel(fixture: FixtureState) -> AppModel {
+        let transport = FixtureTransport(state: fixture)
+        let settings = AppSettings(defaults: makeDefaults())
+        return AppModel(transport: transport, settings: settings)
+    }
+
+    func testStatusSucceedsButSensorsEmptyIsNotError() async throws {
+        let model = await makeModel(fixture: .noSensors)
+        await model.fetchAll()
+        let status = await model.fanStatus
+        let sensors = await model.sensorStatus
+        let connErr = await model.connectionError
+        let sensorErr = await model.sensorParseError
+        // Status should be populated
+        XCTAssertNotNil(status)
+        XCTAssertEqual(status?.fans.count, 2)
+        // Sensors should be empty but not nil
+        XCTAssertNotNil(sensors)
+        XCTAssertTrue(sensors?.readings.isEmpty == true)
+        // No connection error (status succeeded)
+        XCTAssertNil(connErr)
+        // sensorsUnavailable should be true
+        let unavailable = await model.sensorsUnavailable
+        XCTAssertTrue(unavailable)
+    }
+
+    func testProfileDisabledWhenNoSensors() async throws {
+        let model = await makeModel(fixture: .noSensors)
+        await model.fetchAll()
+        let unavailable = await model.sensorsUnavailable
+        XCTAssertTrue(unavailable, "Profiles should be disabled when sensors are unavailable")
+    }
+
+    func testDisconnectedClearsConnectionState() async throws {
+        let model = await makeModel(fixture: .disconnected)
+        await model.fetchAll()
+        let state = await model.connectionState
+        if case .disconnected = state {
+            // expected
+        } else {
+            XCTFail("Expected .disconnected state, got \(state)")
+        }
+    }
+
+    func testRetryClearsError() async throws {
+        let model = await makeModel(fixture: .disconnected)
+        await model.fetchAll()
+        var err = await model.connectionError
+        XCTAssertNotNil(err)
+        await model.retry()
+        err = await model.connectionError
+        // After retry, error should be cleared
+        XCTAssertNil(err)
+    }
+}
+
 // MARK: - Helpers
 
 private enum TestError: Error { case parseFailed }

@@ -40,7 +40,7 @@ struct FanCtlUIApp: App {
             DashboardView()
                 .environmentObject(model)
                 .environmentObject(settings)
-                .preferredColorScheme(colorScheme(for: settings.appearanceScheme))
+                .preferredColorScheme(Self.colorScheme(for: settings.appearanceScheme))
         }
         .defaultSize(width: 700, height: 620)
         .windowResizability(.contentMinSize)
@@ -50,7 +50,7 @@ struct FanCtlUIApp: App {
             SettingsView()
                 .environmentObject(model)
                 .environmentObject(settings)
-                .preferredColorScheme(colorScheme(for: settings.appearanceScheme))
+                .preferredColorScheme(Self.colorScheme(for: settings.appearanceScheme))
         }
     }
 
@@ -60,6 +60,15 @@ struct FanCtlUIApp: App {
             .environmentObject(settings)
             .frame(width: 360)
         let hostingView = NSHostingView(rootView: content)
+        // Apply appearance override so fixture window respects dark/light setting
+        switch settings.appearanceScheme {
+        case "dark":
+            hostingView.appearance = NSAppearance(named: .darkAqua)
+        case "light":
+            hostingView.appearance = NSAppearance(named: .aqua)
+        default:
+            break
+        }
         hostingView.frame = NSRect(x: 0, y: 0, width: 360, height: 600)
         hostingView.layoutSubtreeIfNeeded()
         let measuredHeight = min(max(hostingView.fittingSize.height, 240), 600)
@@ -104,7 +113,7 @@ struct FanCtlUIApp: App {
         return DaemonTransport()
     }
 
-    private func colorScheme(for key: String) -> ColorScheme? {
+    private static func colorScheme(for key: String) -> ColorScheme? {
         switch key {
         case "light": return .light
         case "dark": return .dark
