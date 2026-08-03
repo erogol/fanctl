@@ -5,6 +5,7 @@ import FanCtlCore
 
 @main
 struct FanCtlUIApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var model: AppModel
     @StateObject private var settings: AppSettings
     private let fixtureWindow: Bool
@@ -14,23 +15,36 @@ struct FanCtlUIApp: App {
     private static var fixtureDashboardWindow: NSWindow?
     private static var fixtureSettingsWindow: NSWindow?
     private static var fixtureSettingsDefaults: UserDefaults?
+    static var daemonManager: DaemonManager?
 
     init() {
         let args = ProcessInfo.processInfo.arguments
         let dashboardSize = Self.fixtureDashboardSize(from: args)
         let settingsAppearance = Self.fixtureSettingsAppearance(from: args)
+        // --fixture-appearance forces light/dark for ANY fixture window without
+        // also opening the Settings window (deterministic screenshot QA).
+        let appearanceOverride = Self.fixtureAppearance(from: args) ?? settingsAppearance
 
         let s: AppSettings
-        if let settingsAppearance {
+        if let appearanceOverride {
             let suiteName = "fanctl.fixture.settings.\(ProcessInfo.processInfo.processIdentifier)"
             let defaults = UserDefaults(suiteName: suiteName)!
             defaults.removePersistentDomain(forName: suiteName)
             let fixtureSettings = AppSettings(defaults: defaults)
-            fixtureSettings.appearanceScheme = settingsAppearance
+            fixtureSettings.appearanceScheme = appearanceOverride
             Self.fixtureSettingsDefaults = defaults
             s = fixtureSettings
         } else {
             s = AppSettings()
+        }
+
+        // Offscreen render mode: draw one fixture view to PNG and exit.
+        if let renderRequest = FixtureRenderer.parse(args) {
+            DispatchQueue.main.async {
+                Task { @MainActor in
+                    await FixtureRenderer.run(renderRequest)
+                }
+            }
         }
 
         let transport = Self.pickTransport()
@@ -40,6 +54,18 @@ struct FanCtlUIApp: App {
         fixtureWindow = args.contains("--fixture-window")
         fixtureDashboardSize = dashboardSize
         fixtureSettingsAppearance = settingsAppearance
+
+        // Auto-launch embedded daemon when running as a bundled .app
+        if DaemonManager.shouldManage {
+            let dm = DaemonManager()
+            Self.daemonManager = dm
+            DispatchQueue.main.async {
+                Task { @MainActor in
+                    await dm.launchIfNeeded()
+                }
+            }
+        }
+
         if fixtureWindow {
             DispatchQueue.main.async {
                 Self.showFixtureWindow(model: m, settings: s)
@@ -202,6 +228,15 @@ struct FanCtlUIApp: App {
         }
     }
 
+    // Parses `--fixture-appearance <light|dark>`: forces the appearance of every
+    // fixture window without opening the Settings window.
+    private static func fixtureAppearance(from args: [String]) -> String? {
+        guard let index = args.firstIndex(of: "--fixture-appearance"),
+              index + 1 < args.count else { return nil }
+        let value = args[index + 1]
+        return (value == "light" || value == "dark") ? value : nil
+    }
+
     private static func fixtureSettingsAppearance(from args: [String]) -> String? {
         guard let index = args.firstIndex(of: "--fixture-settings"),
               index + 1 < args.count else { return nil }
@@ -230,8 +265,15 @@ struct FanCtlUIApp: App {
         if args.contains("--fixture-window") ||
             args.contains("--fixture-dashboard") ||
             args.contains("--fixture-settings") ||
+            args.contains("--fixture-appearance") ||
+            args.contains("--render-fixture") ||
             args.contains("--fixture-manual-controls") {
             return FixtureTransport(state: .disconnected)
+        }
+        // When bundled (.app), use the embedded socket path so we can talk
+        // to the auto-launched daemon without a system-wide install.
+        if DaemonManager.shouldManage {
+            return DaemonTransport(socketPath: DaemonManager.embeddedSocketPath)
         }
         return DaemonTransport()
     }
@@ -242,5 +284,14 @@ struct FanCtlUIApp: App {
         case "dark": return .dark
         default: return nil
         }
+    }
+}
+
+// MARK: - AppDelegate
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillTerminate(_ notification: Notification) {
+        // Stop the embedded daemon if we started it
+        FanCtlUIApp.daemonManager?.stopIfNeeded()
     }
 }

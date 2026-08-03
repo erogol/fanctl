@@ -160,7 +160,9 @@ swift build --product fanctl-ui
 
 ### Launch (fixture/demo mode)
 
-The app runs in fixture mode by default when no daemon is running. This shows sample fan and sensor data without touching real hardware:
+Fixture mode is opt-in: without a `--fixture*` or `--render-fixture` flag the app
+connects to the real `fanctld` socket. Pass a fixture flag to get canned data and a
+read-only transport that never writes fan hardware:
 
 ```bash
 .build/debug/fanctl-ui
@@ -179,19 +181,65 @@ socket for writes, so it is safe for screenshots and UI QA.
 
 | Flag | Values | Purpose |
 |---|---|---|
-| `--fixture <state>` | `normal`, `manual`, `profile`, `hot`, `disconnected`, `no-sensors`, `loading` | Select the canned data state |
+| `--fixture <state>` | `normal`, `manual`, `profile`, `hot`, `critical`, `disconnected`, `no-sensors`, `sensor-failure`, `no-fans`, `malformed`, `stale`, `disjoint-range`, `loading` | Select the canned data state |
 | `FANCTL_FIXTURE=<state>` | same as above | Environment equivalent of `--fixture` |
 | `--fixture-window` | none | Show the popover in a plain visible window |
 | `--fixture-dashboard <size>` | `default` (700x620), `minimum` (540x480) | Open the dashboard at a fixed size |
 | `--fixture-settings <mode>` | `light`, `dark` | Open the Settings window in a forced appearance |
 | `--fixture-manual-controls` | none | Present the manual-controls sheet |
 | `--fixture-scroll-bottom` | none | Scroll the dashboard to its bottom section |
+| `--fixture-appearance <mode>` | `light`, `dark` | Force light/dark for any fixture window without opening Settings |
+| `--render-fixture` | see below | Render one fixture view to a PNG offscreen and exit |
 
 Example:
 
 ```
 .build/debug/fanctl-ui --fixture no-sensors --fixture-window
 .build/debug/fanctl-ui --fixture normal --fixture-dashboard minimum
+```
+
+### Offscreen rendering and screenshot QA
+
+`--render-fixture` draws a single fixture-backed view into an offscreen window and
+writes a PNG, then exits. It needs no Screen Recording permission and never contacts
+`fanctld`.
+
+```bash
+.build/debug/fanctl-ui --render-fixture --mode menu --state malformed \
+    --appearance dark --output /tmp/menu_malformed_dark.png
+```
+
+| Option | Values |
+|---|---|
+| `--mode` | `menu`, `dashboard` (700x620), `dashboard-min` (540x480), `dashboard-narrow` (540 wide, natural height), `settings`, `manual` |
+| `--state` | any `--fixture` state |
+| `--appearance` | `light`, `dark` |
+| `--age <seconds>` | Ages the fetched status so stale states render deterministically |
+| `--output <path>` | PNG destination |
+
+Each render prints measured geometry and pixel statistics, for example:
+
+```
+OK mode=menu state=stale appearance=light frame=360x395 fitting=360x395 clipped=false
+   idealOverflow=false opaque=1.000 uniform=0.712 edgeL=12 edgeR=12 edgeT=0 edgeB=0
+   blank=false bytes=70597 path=...
+```
+
+Exit codes: `0` ok, `1` error, `2` content clipped on a dimension the mode promises
+to fit, `3` blank or mostly transparent render.
+
+### QA scripts
+
+| Script | Purpose |
+|---|---|
+| `Scripts/capture_fixtures.sh [dir]` | Renders all 38 representative fixture states to PNG (fixture-only) |
+| `Scripts/verify_shots.py [dir]` | OCRs every shot with the Vision framework, asserts the expected copy is visible and that no text touches a panel edge |
+| `Scripts/ocr_shot.swift <png>` | Dumps every recognised text line with its normalised bounding box |
+| `Scripts/make_app_bundle.sh [path]` | Release build plus a validated menu-bar-only `.app` bundle |
+
+```bash
+Scripts/capture_fixtures.sh
+Scripts/verify_shots.py
 ```
 
 ### Launch (with daemon)
@@ -210,13 +258,23 @@ sudo .build/debug/fanctld &
 - Manual controls sheet for fixed RPM and maximum speed
 - Settings for menu-bar display mode, refresh interval, temperature unit, and appearance
 - Light/dark mode support
-- Keyboard shortcuts (Cmd+R to refresh, Esc to close sheets)
+- Keyboard shortcuts (Cmd+R to refresh, Cmd+D dashboard, Cmd+, settings, Cmd+Q quit, Esc to close sheets)
 - Full accessibility labels for VoiceOver
+- Respects Reduce Motion (static in-flight indicators) and Increase Contrast (secondary text promoted to primary)
 - Connection states: connecting, connected, stale, disconnected
-- Error states: connection errors, command errors, no-sensors, partial data
+- Error states: connection errors, command errors, unreadable (malformed) daemon output with a raw-response disclosure, no sensors, sensor read failure with fan controls still available, no controllable fans, and non-intersecting fan ranges
 - Deterministic fixture mode for testing without hardware
 
 ### Creating an .app bundle
+
+Use the script — it builds, assembles, validates the plist against the bundled
+binary name, and ad-hoc signs the result:
+
+```bash
+Scripts/make_app_bundle.sh
+```
+
+The equivalent manual steps:
 
 ```bash
 swift build --product fanctl-ui -c release
@@ -242,7 +300,7 @@ cat > fanctl-ui.app/Contents/Info.plist <<EOF
 EOF
 ```
 
- keeps the app as a menu-bar-only agent (no Dock icon).
+`LSUIElement` keeps the app as a menu-bar-only agent (no Dock icon).
 
 ## Safety notes
 

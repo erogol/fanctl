@@ -556,11 +556,13 @@ final class AppModelStateTests: XCTestCase {
         XCTAssertTrue(after)
     }
 
-    func testSensorsUnavailableWhenNoReadings() async throws {
+    func testSensorsConfirmedAbsentWhenNoReadings() async throws {
         let model = await makeModel(fixture: .noSensors)
         await model.fetchAll()
-        let unavailable = await model.sensorsUnavailable
-        XCTAssertTrue(unavailable)
+        let absent = await model.sensorsConfirmedAbsent
+        XCTAssertTrue(absent, "An empty parsed sensors response is a confirmed absence")
+        let readFailed = await model.sensorReadFailed
+        XCTAssertFalse(readFailed, "A successful empty response is not a read failure")
     }
 
     // MARK: - Helpers
@@ -647,16 +649,16 @@ final class PartialDataTests: XCTestCase {
         XCTAssertTrue(sensors?.readings.isEmpty == true)
         // No connection error (status succeeded)
         XCTAssertNil(connErr)
-        // sensorsUnavailable should be true
-        let unavailable = await model.sensorsUnavailable
-        XCTAssertTrue(unavailable)
+        // Confirmed absence of sensors (not a read failure)
+        let absent = await model.sensorsConfirmedAbsent
+        XCTAssertTrue(absent)
     }
 
     func testProfileDisabledWhenNoSensors() async throws {
         let model = await makeModel(fixture: .noSensors)
         await model.fetchAll()
-        let unavailable = await model.sensorsUnavailable
-        XCTAssertTrue(unavailable, "Profiles should be disabled when sensors are unavailable")
+        let enabled = await model.profilesEnabled
+        XCTAssertFalse(enabled, "Profiles must be disabled when the daemon confirms no valid sensors")
     }
 
     func testDisconnectedClearsConnectionState() async throws {

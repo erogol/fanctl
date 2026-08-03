@@ -64,7 +64,7 @@ struct SettingsView: View {
                 Text(model.socketPath)
                     .font(.system(.body, design: .monospaced))
                     .textSelection(.enabled)
-                    .foregroundStyle(.secondary)
+                    .adaptiveSecondary()
             }
 
             HStack(spacing: 8) {

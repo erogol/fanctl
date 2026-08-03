@@ -32,8 +32,20 @@ public final class AppModel: ObservableObject {
     private let clock: () -> Date
     private var pollTask: Task<Void, Never>?
     private var timerTask: Task<Void, Never>?
-    private var backoffIndex = 0
-    private static let backoffIntervals: [TimeInterval] = [2, 4, 8, 16, 30]
+    /// Consecutive failed polls. Drives the backoff schedule; reset by success or Retry.
+    public private(set) var consecutivePollFailures = 0
+    private nonisolated static let backoffIntervals: [TimeInterval] = [2, 4, 8, 16, 30]
+
+    /// Backoff schedule for consecutive poll failures: 2, 4, 8, 16, then 30s.
+    public nonisolated static func backoffInterval(failureCount: Int) -> TimeInterval {
+        guard failureCount > 0 else { return 0 }
+        return backoffIntervals[min(failureCount - 1, backoffIntervals.count - 1)]
+    }
+    /// Serial chain: guarantees only one transport request is in flight at a time.
+    private var serialTail: Task<Void, Never>?
+    /// Incremented whenever a command supersedes in-flight poll work, so an
+    /// obsolete poll response can never overwrite newer authoritative state.
+    private var pollEpoch: UInt64 = 0
 
     // MARK: - Init
 
@@ -67,13 +79,30 @@ public final class AppModel: ObservableObject {
     /// True when user-initiated writes should be accepted.
     public var isWritable: Bool {
         guard case .connected = connectionState else { return false }
+        // A status failure (malformed/unparseable response) means we do not know
+        // the authoritative state, so every write must be disabled.
+        guard statusParseError == nil else { return false }
         return pendingCommand == nil && fanStatus?.hasFans == true
     }
 
-    /// True when sensors are unavailable — profile commands should be disabled.
-    public var sensorsUnavailable: Bool {
-        if let s = sensorStatus { return s.readings.isEmpty }
-        return sensorParseError != nil
+    /// True ONLY when the daemon confirmed it has no valid temperature sensors
+    /// (a successfully parsed sensors response containing zero readings).
+    /// Profile commands are disabled only in this confirmed case.
+    public var sensorsConfirmedAbsent: Bool {
+        guard let s = sensorStatus else { return false }
+        return s.readings.isEmpty
+    }
+
+    /// True when the sensors request failed or could not be parsed. This is an
+    /// unknown, not a confirmed absence: fan controls stay available and we show
+    /// a local sensor warning only.
+    public var sensorReadFailed: Bool {
+        sensorStatus == nil && sensorParseError != nil
+    }
+
+    /// Profiles require confirmed sensor availability plus a writable status.
+    public var profilesEnabled: Bool {
+        isWritable && !sensorsConfirmedAbsent
     }
 
     /// Age of status data for display (nil if never fetched).
@@ -109,16 +138,16 @@ public final class AppModel: ObservableObject {
                 continue
             }
 
-            let hadError = connectionError != nil && fanStatus == nil
             await fetchAll()
 
+            // Any unreachable-daemon poll failure backs off 2, 4, 8, 16, 30s —
+            // including when we still hold cached values from an earlier success.
             let interval: TimeInterval
-            let nowHasError = connectionError != nil && fanStatus == nil
-            if nowHasError {
-                interval = Self.backoffIntervals[min(backoffIndex, Self.backoffIntervals.count - 1)]
-                if hadError { backoffIndex = min(backoffIndex + 1, Self.backoffIntervals.count - 1) }
+            if connectionError != nil {
+                consecutivePollFailures += 1
+                interval = Self.backoffInterval(failureCount: consecutivePollFailures)
             } else {
-                backoffIndex = 0
+                consecutivePollFailures = 0
                 interval = settings.refreshInterval
             }
 
@@ -128,14 +157,35 @@ public final class AppModel: ObservableObject {
 
     // MARK: - Fetch
 
-    public func fetchAll() async {
-        await fetchStatus()
-        await fetchSensors()
+    /// Enqueues `op` behind all previously enqueued transport work so exactly one
+    /// request is ever in flight (poll or command).
+    private func serialize(_ op: @escaping @MainActor () async -> Void) async {
+        let previous = serialTail
+        let task = Task { @MainActor in
+            await previous?.value
+            await op()
+        }
+        serialTail = task
+        await task.value
     }
 
-    private func fetchStatus() async {
+    public func fetchAll() async {
+        let epoch = pollEpoch
+        await serialize { [weak self] in
+            guard let self else { return }
+            await self.fetchStatus(epoch: epoch)
+            // A command bumped the epoch while status was in flight: this poll is
+            // obsolete, so skip the sensors leg entirely.
+            guard epoch == self.pollEpoch else { return }
+            await self.fetchSensors(epoch: epoch)
+        }
+    }
+
+    /// Fetches status and applies the result only if `epoch` is still current.
+    private func fetchStatus(epoch: UInt64) async {
         do {
             let body = try await sendWithTimeout(.status)
+            guard epoch == pollEpoch else { return }
             switch StatusParser.parse(body, at: clock()) {
             case .success(let s):
                 fanStatus = s
@@ -145,15 +195,18 @@ public final class AppModel: ObservableObject {
                 statusParseError = err.description
             }
         } catch {
+            guard epoch == pollEpoch else { return }
             let msg = describe(error)
             connectionError = msg
             statusParseError = nil
         }
     }
 
-    private func fetchSensors() async {
+    /// Fetches sensors and applies the result only if `epoch` is still current.
+    private func fetchSensors(epoch: UInt64) async {
         do {
             let body = try await sendWithTimeout(.sensors)
+            guard epoch == pollEpoch else { return }
             switch SensorsParser.parse(body, at: clock()) {
             case .success(let s):
                 sensorStatus = s
@@ -163,6 +216,7 @@ public final class AppModel: ObservableObject {
                 sensorStatus = nil
             }
         } catch {
+            guard epoch == pollEpoch else { return }
             sensorParseError = describe(error)
             sensorStatus = nil
         }
@@ -174,22 +228,33 @@ public final class AppModel: ObservableObject {
     /// Closing/quitting the UI while pendingCommand is nil performs no daemon write.
     public func sendCommand(_ request: DaemonRequest) async {
         guard isWritable else { return }
+        // Supersede any in-flight poll: its response is now obsolete and must be
+        // discarded rather than applied after our verification.
+        pollEpoch += 1
         pollTask?.cancel()
 
         pendingCommand = request
         commandError = nil
 
-        do {
-            _ = try await sendWithTimeout(request)
-        } catch {
-            commandError = describe(error)
+        var sendFailure: String?
+        await serialize { [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await self.sendWithTimeout(request)
+            } catch {
+                sendFailure = self.describe(error)
+            }
+        }
+
+        if let sendFailure {
+            commandError = sendFailure
             pendingCommand = nil
             await fetchAll()
             startPolling()
             return
         }
 
-        // Verify by fetching authoritative state.
+        // Verify against authoritative daemon state before claiming success.
         await fetchAll()
 
         if let status = fanStatus, !verifyCommand(request, status: status) {
@@ -202,7 +267,7 @@ public final class AppModel: ObservableObject {
 
     public func retry() {
         connectionError = nil
-        backoffIndex = 0
+        consecutivePollFailures = 0
         startPolling()
     }
 

@@ -58,7 +58,7 @@ struct ManualControlsSheet: View {
                 dismiss()
             } label: {
                 Image(systemName: "xmark.circle.fill")
-                    .foregroundStyle(.secondary)
+                    .adaptiveSecondary()
             }
             .buttonStyle(.plain)
             .keyboardShortcut(.cancelAction)
@@ -79,28 +79,34 @@ struct ManualControlsSheet: View {
             case .unavailable:
                 Text("Fixed RPM is unavailable because these fans have no shared supported RPM.")
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .adaptiveSecondary()
 
             case .single(let value):
                 Text("Shared supported range: \(formatted(value)) RPM (exact)")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .adaptiveSecondary()
                 singleRPMControls(exact: value)
 
             case .range(let range):
                 Text("Shared supported range: \(formatted(range.lowerBound))–\(formatted(range.upperBound)) RPM")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .adaptiveSecondary()
                 rpmRangeControls(range: range)
             }
 
             Text("Sets every fan to the same target. fanctld keeps it active after fanctl quits.")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .adaptiveSecondary()
 
             if rpmRange.isAvailable {
                 HStack {
                     Spacer()
+                    Button("Cancel") {
+                        dismiss()
+                    }
+                    .buttonStyle(.bordered)
+                    .keyboardShortcut(.cancelAction)
+
                     Button {
                         Task {
                             await model.sendCommand(.set(targetRPM))
@@ -109,7 +115,7 @@ struct ManualControlsSheet: View {
                     } label: {
                         if model.pendingCommand == .set(targetRPM) {
                             HStack(spacing: 6) {
-                                ProgressView().scaleEffect(0.8)
+                                PendingIndicator(scale: 0.8)
                                 Text("Applying…")
                             }
                         } else {
@@ -128,7 +134,7 @@ struct ManualControlsSheet: View {
         HStack {
             Text(formatted(exact) + " RPM")
                 .font(.system(.body, design: .monospaced))
-                .foregroundStyle(.secondary)
+                .adaptiveSecondary()
             Spacer()
         }
         .onAppear { targetRPM = exact }
@@ -154,7 +160,7 @@ struct ManualControlsSheet: View {
             HStack(spacing: 6) {
                 Text("Quick set:")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .adaptiveSecondary()
                 ForEach([25, 50, 75], id: \.self) { pct in
                     let rpm = quickSetRPM(pct, range: range)
                     Button("\(pct)%") { targetRPM = rpm }
@@ -177,7 +183,7 @@ struct ManualControlsSheet: View {
                 .font(.headline)
             Text("Increases cooling and may be loud.")
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .adaptiveSecondary()
             HStack {
                 Spacer()
                 Button("Set Maximum…") {

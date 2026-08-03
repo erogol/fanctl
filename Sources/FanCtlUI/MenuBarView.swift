@@ -79,6 +79,7 @@ struct MenuBarView: View {
         }
         .frame(width: 360)
         .fixedSize(horizontal: true, vertical: true)
+        .motionSafeAnimation(value: model.fanStatus?.controlMode)
         .preferredColorScheme(colorScheme)
         .sheet(isPresented: $showManualControls) {
             ManualControlsSheet()
@@ -144,13 +145,19 @@ struct MenuBarView: View {
     private var popoverBody: some View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 0) {
-                switch model.connectionState {
-                case .connecting:
-                    connectingView
-                case .disconnected(let err):
-                    disconnectedView(error: err)
-                case .connected, .stale:
-                    connectedBody
+                if let parseError = model.statusParseError, model.fanStatus == nil {
+                    // fanctld answered, but unreadably, and there is no cached
+                    // status. Surface the error instead of an endless spinner.
+                    statusErrorNotice(parseError)
+                } else {
+                    switch model.connectionState {
+                    case .connecting:
+                        connectingView
+                    case .disconnected(let err):
+                        disconnectedView(error: err)
+                    case .connected, .stale:
+                        connectedBody
+                    }
                 }
             }
             .padding(.vertical, 8)
@@ -165,7 +172,7 @@ struct MenuBarView: View {
                 ProgressView()
                 Text("Connecting to fanctld…")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .adaptiveSecondary()
             }
             .padding()
             Spacer()
@@ -179,12 +186,16 @@ struct MenuBarView: View {
                 VStack(spacing: 8) {
                     Image(systemName: "fan.slash")
                         .font(.largeTitle)
-                        .foregroundStyle(.secondary)
+                        .adaptiveSecondary()
                     Text("Cannot reach fanctld")
                         .font(.headline)
+                    Text(model.socketPath)
+                        .font(.system(.caption2, design: .monospaced))
+                        .adaptiveSecondary()
+                        .textSelection(.enabled)
                     Text(error)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .adaptiveSecondary()
                         .multilineTextAlignment(.center)
                 }
                 Spacer()
@@ -203,11 +214,29 @@ struct MenuBarView: View {
 
     @ViewBuilder
     private var connectedBody: some View {
+        // Unreadable status response: writes are disabled, raw text in a disclosure.
+        if let parseError = model.statusParseError {
+            statusErrorNotice(parseError)
+            Divider().padding(.horizontal, 16)
+        }
+
+        // Stale data: label the age and say plainly that controls are disabled.
+        if case .stale = model.connectionState {
+            staleNotice
+            Divider().padding(.horizontal, 16)
+        }
+
+        // Last command failed or could not be verified.
+        if let cmdError = model.commandError {
+            commandErrorNotice(cmdError)
+            Divider().padding(.horizontal, 16)
+        }
+
         // Thermal summary
         if let hottest = model.sensorStatus?.hottest {
             thermalSummary(hottest: hottest)
             Divider().padding(.horizontal, 16)
-        } else if model.sensorParseError != nil || (model.sensorStatus != nil && model.sensorStatus!.readings.isEmpty) {
+        } else if model.sensorReadFailed || model.sensorsConfirmedAbsent {
             sensorWarning
             Divider().padding(.horizontal, 16)
         }
@@ -251,7 +280,7 @@ struct MenuBarView: View {
                 }
                 Text("\(hottest.key) · \(ageLabel(age))")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .adaptiveSecondary()
             }
             Spacer()
         }
@@ -267,10 +296,83 @@ struct MenuBarView: View {
                 .foregroundStyle(.orange)
             Text("Sensor data unavailable")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .adaptiveSecondary()
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
+    }
+
+    private func statusErrorNotice(_ message: String) -> some View {
+        let parts = message.components(separatedBy: "\n\nRaw: ")
+        return VStack(alignment: .leading, spacing: 6) {
+            Label(
+                "fanctld sent a response fanctl could not read. Controls are disabled.",
+                systemImage: "exclamationmark.triangle.fill"
+            )
+            .font(.caption)
+            .foregroundStyle(.red)
+            .fixedSize(horizontal: false, vertical: true)
+
+            DisclosureGroup("Details") {
+                Text(parts.count > 1 ? parts[1] : message)
+                    .font(.system(.caption2, design: .monospaced))
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .font(.caption)
+
+            Button("Retry") { model.retry() }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Status error: fanctld sent an unreadable response. Controls are disabled.")
+    }
+
+    private var staleNotice: some View {
+        Label(
+            "Showing data from \(Int(model.statusAge ?? 0))s ago. Controls stay disabled until fanctld responds.",
+            systemImage: "clock.badge.exclamationmark"
+        )
+        .font(.caption)
+        .foregroundStyle(.orange)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+    }
+
+    private func commandErrorNotice(_ message: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label(message, systemImage: "xmark.octagon.fill")
+                .font(.caption)
+                .foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Text("The mode shown above is the last state fanctld confirmed.")
+                .font(.caption2)
+                .adaptiveSecondary()
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 8) {
+                Button("Retry") { model.retry() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                Button("Return to Automatic Control") {
+                    Task { await model.sendCommand(.auto) }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!model.isWritable)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Command error: \(message). Last confirmed mode is unchanged.")
     }
 
     private var persistenceNotice: some View {
@@ -297,7 +399,7 @@ struct MenuBarView: View {
     private var noFansNotice: some View {
         Text("No controllable fans detected")
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .adaptiveSecondary()
             .padding(.horizontal, 16)
             .padding(.vertical, 6)
     }
@@ -310,7 +412,7 @@ struct MenuBarView: View {
                     ProfileButton(
                         profile: profile,
                         isActive: model.fanStatus?.activeProfile == profile,
-                        isEnabled: model.isWritable && !model.sensorsUnavailable,
+                        isEnabled: model.profilesEnabled,
                         isPending: model.pendingCommand == .profile(profile)
                     ) {
                         Task { await model.sendCommand(.profile(profile)) }
@@ -318,10 +420,17 @@ struct MenuBarView: View {
                 }
             }
             .padding(.horizontal, 16)
-            if model.sensorsUnavailable {
-                Text("Profiles require sensor data")
+            if model.sensorsConfirmedAbsent {
+                Text("Profiles unavailable: fanctld reports no valid temperature sensors.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .adaptiveSecondary()
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 16)
+            } else if model.sensorReadFailed {
+                Text("Temperature readings unavailable. Profiles use fanctld's own sensors and remain available.")
+                    .font(.caption)
+                    .adaptiveSecondary()
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 16)
             }
         }
@@ -335,10 +444,10 @@ struct MenuBarView: View {
             FooterButton("Manual Controls…") {
                 showManualControls = true
             }
-            FooterButton("Open Dashboard", shortcut: KeyboardShortcut("d", modifiers: .command)) {
+            FooterButton("Open Dashboard", shortcut: KeyboardShortcut("d", modifiers: .command), glyph: "⌘D") {
                 openWindow(id: "dashboard")
             }
-            FooterButton("Settings…", shortcut: KeyboardShortcut(",", modifiers: .command)) {
+            FooterButton("Settings…", shortcut: KeyboardShortcut(",", modifiers: .command), glyph: "⌘,") {
                 openSettingsWindow()
             }
 
@@ -347,12 +456,12 @@ struct MenuBarView: View {
             if let mode = model.fanStatus?.controlMode, mode.isNonAutomatic {
                 Text("Quitting does not change the fan mode.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .adaptiveSecondary()
                     .padding(.horizontal, 16)
                     .padding(.vertical, 2)
             }
 
-            FooterButton("Quit fanctl", shortcut: KeyboardShortcut("q", modifiers: .command)) {
+            FooterButton("Quit fanctl", shortcut: KeyboardShortcut("q", modifiers: .command), glyph: "⌘Q") {
                 NSApplication.shared.terminate(nil)
             }
         }
@@ -401,7 +510,7 @@ private struct SectionHeader: View {
     var body: some View {
         Text(title)
             .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
+            .adaptiveSecondary()
             .padding(.horizontal, 16)
             .padding(.top, 4)
             .padding(.bottom, 2)
@@ -423,7 +532,7 @@ private struct CompactFanRow: View {
                 if fan.manualMode, fan.targetRPM != fan.actualRPM {
                     Text("· target \(formattedRPM(fan.targetRPM))")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .adaptiveSecondary()
                 }
             }
             Text(fan.manualMode ? "Manual" : "Auto")
@@ -460,7 +569,7 @@ private struct ProfileButton: View {
         Button(action: action) {
             HStack(spacing: 4) {
                 if isPending {
-                    ProgressView().scaleEffect(0.7)
+                    PendingIndicator(scale: 0.7)
                 } else if isActive {
                     Image(systemName: "checkmark").imageScale(.small)
                 }
@@ -478,28 +587,51 @@ private struct ProfileButton: View {
 private struct FooterButton: View {
     let title: String
     let shortcut: KeyboardShortcut?
+    let shortcutGlyph: String?
     let action: () -> Void
 
-    init(_ title: String, shortcut: KeyboardShortcut? = nil, action: @escaping () -> Void) {
+    init(
+        _ title: String,
+        shortcut: KeyboardShortcut? = nil,
+        glyph: String? = nil,
+        action: @escaping () -> Void
+    ) {
         self.title = title
         self.shortcut = shortcut
+        self.shortcutGlyph = glyph
         self.action = action
     }
 
     var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Text(title)
+                Spacer(minLength: 8)
+                if let shortcutGlyph {
+                    Text(shortcutGlyph)
+                        .adaptiveSecondary()
+                        .accessibilityHidden(true)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 3)
+        .modifier(OptionalKeyboardShortcut(shortcut: shortcut))
+    }
+}
+
+private struct OptionalKeyboardShortcut: ViewModifier {
+    let shortcut: KeyboardShortcut?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
         if let shortcut {
-            Button(title, action: action)
-                .keyboardShortcut(shortcut)
-                .buttonStyle(.plain)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 3)
+            content.keyboardShortcut(shortcut)
         } else {
-            Button(title, action: action)
-                .buttonStyle(.plain)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 3)
+            content
         }
     }
 }

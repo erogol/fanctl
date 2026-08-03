@@ -6,3 +6,6 @@
 DerivedData/
 *.log
 fanctl-ui.app/
+
+# build artifacts
+*.profraw

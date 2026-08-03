@@ -30,6 +30,18 @@ struct DashboardView: View {
     private var dashboardScroll: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                if let parseError = model.statusParseError {
+                    statusErrorBanner(parseError)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if case .stale = model.connectionState {
+                    staleBanner
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if case .disconnected(let err) = model.connectionState {
+                    disconnectedBanner(err)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 overviewSection
                     .frame(maxWidth: .infinity, alignment: .leading)
                 fansSection
@@ -48,6 +60,7 @@ struct DashboardView: View {
         }
         .scrollIndicators(.visible)
         .frame(minWidth: 540, minHeight: 480)
+        .motionSafeAnimation(value: model.fanStatus?.controlMode)
         .navigationTitle("fanctl")
         .toolbar { toolbarContent }
         .sheet(isPresented: $showManualControls) {
@@ -95,7 +108,7 @@ struct DashboardView: View {
                 .accessibilityHidden(true)
             Text(connectionLabel)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .adaptiveSecondary()
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Connection: \(connectionLabel)")
@@ -148,11 +161,11 @@ struct DashboardView: View {
                             }
                             Text("\(hottest.key) · \(ageLabel(model.sensorStatus.map { model.now.timeIntervalSince($0.timestamp) }))")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .adaptiveSecondary()
                         } else {
                             Text("–")
                                 .font(.title)
-                                .foregroundStyle(.secondary)
+                                .adaptiveSecondary()
                             if model.sensorParseError != nil {
                                 Label("Sensor data unavailable", systemImage: "exclamationmark.triangle")
                                     .font(.caption)
@@ -169,12 +182,12 @@ struct DashboardView: View {
                                 .font(.headline)
                                 .foregroundStyle(mode.isAutomatic ? Color.primary : Color.orange)
                         } else {
-                            Text("Unknown").font(.headline).foregroundStyle(.secondary)
+                            Text("Unknown").font(.headline).adaptiveSecondary()
                         }
                         if let age = model.statusAge {
                             Text("data \(ageLabel(age))")
                                 .font(.caption2)
-                                .foregroundStyle(.secondary)
+                                .adaptiveSecondary()
                         }
                     }
                 }
@@ -204,12 +217,12 @@ struct DashboardView: View {
             } else if model.fanStatus != nil {
                 Text("No fans detected on this Mac")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .adaptiveSecondary()
                     .padding()
             } else if let err = model.connectionError {
                 Text(err)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .adaptiveSecondary()
                     .padding()
             } else {
                 ProgressView().padding()
@@ -235,7 +248,7 @@ struct DashboardView: View {
                         } label: {
                             HStack {
                                 if model.pendingCommand == .auto {
-                                    ProgressView().scaleEffect(0.8)
+                                    PendingIndicator(scale: 0.8)
                                 }
                                 Text("Return to Automatic Control")
                                     .frame(maxWidth: .infinity)
@@ -262,9 +275,9 @@ struct DashboardView: View {
                         }
                         Text("Temperature-driven daemon curves. Use 'Return to Automatic Control' to stop any profile.")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
-                        if model.sensorsUnavailable {
-                            Label("Profiles are disabled when sensor data is unavailable", systemImage: "exclamationmark.triangle")
+                            .adaptiveSecondary()
+                        if model.sensorsConfirmedAbsent {
+                            Label("Profiles unavailable: fanctld reports no valid temperature sensors.", systemImage: "exclamationmark.triangle")
                                 .font(.caption)
                                 .foregroundStyle(.orange)
                         }
@@ -292,7 +305,7 @@ struct DashboardView: View {
             DashboardProfileButton(
                 profile: profile,
                 isActive: model.fanStatus?.activeProfile == profile,
-                isEnabled: model.isWritable && !model.sensorsUnavailable,
+                isEnabled: model.profilesEnabled,
                 isPending: model.pendingCommand == .profile(profile)
             ) {
                 Task { await model.sendCommand(.profile(profile)) }
@@ -300,11 +313,93 @@ struct DashboardView: View {
         }
     }
 
+    private func statusErrorBanner(_ message: String) -> some View {
+        let parts = message.components(separatedBy: "\n\nRaw: ")
+        return VStack(alignment: .leading, spacing: 8) {
+            Label(
+                "fanctld sent a status response fanctl could not read. All controls are disabled.",
+                systemImage: "exclamationmark.triangle.fill"
+            )
+            .font(.callout)
+            .foregroundStyle(.red)
+            .fixedSize(horizontal: false, vertical: true)
+
+            DisclosureGroup("Details") {
+                Text(parts.count > 1 ? parts[1] : message)
+                    .font(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 4)
+            }
+            .font(.caption)
+
+            Button("Retry") { model.retry() }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.red.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Status error: fanctld sent an unreadable response. All controls are disabled.")
+    }
+
+    private func disconnectedBanner(_ message: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Cannot reach fanctld", systemImage: "fan.slash")
+                .font(.callout.weight(.medium))
+                .foregroundStyle(.red)
+            Text(message)
+                .font(.caption)
+                .adaptiveSecondary()
+                .fixedSize(horizontal: false, vertical: true)
+            Text(model.socketPath)
+                .font(.system(.caption2, design: .monospaced))
+                .adaptiveSecondary()
+                .textSelection(.enabled)
+            HStack(spacing: 8) {
+                Button("Retry") { model.retry() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                Button("Installation Instructions") { openInstallInstructions() }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.red.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Disconnected: cannot reach fanctld at \(model.socketPath). \(message)")
+    }
+
+    private var staleBanner: some View {
+        Label(
+            "Showing data from \(Int(model.statusAge ?? 0))s ago. Controls stay disabled until fanctld responds.",
+            systemImage: "clock.badge.exclamationmark"
+        )
+        .font(.callout)
+        .foregroundStyle(.orange)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
     private func commandErrorView(_ message: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Label(message, systemImage: "exclamationmark.circle")
                 .font(.caption)
                 .foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("The mode shown above is the last state fanctld confirmed.")
+                .font(.caption2)
+                .adaptiveSecondary()
+                .fixedSize(horizontal: false, vertical: true)
             if model.isWritable {
                 Button("Retry Auto") {
                     Task { await model.sendCommand(.auto) }
@@ -358,7 +453,7 @@ struct DashboardView: View {
                     .font(.headline)
                 if let count = model.sensorStatus?.readings.count {
                     Text("(\(count))")
-                        .foregroundStyle(.secondary)
+                        .adaptiveSecondary()
                 }
             }
         }
@@ -459,14 +554,14 @@ private struct DashboardFanRow: View {
                     if fan.manualMode, fan.targetRPM != fan.actualRPM {
                         Text("target \(rpmString(fan.targetRPM))")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .adaptiveSecondary()
                     }
                 }
 
                 // Range
                 Text("\(rpmString(fan.minRPM))–\(rpmString(fan.maxRPM))")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .adaptiveSecondary()
 
                 // Mode
                 Text(fan.manualMode ? "Manual" : "Auto")
@@ -488,14 +583,14 @@ private struct DashboardFanRow: View {
                 if fan.manualMode, fan.targetRPM != fan.actualRPM {
                     Text("target \(rpmString(fan.targetRPM))")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .adaptiveSecondary()
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text("\(rpmString(fan.minRPM))–\(rpmString(fan.maxRPM))")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .adaptiveSecondary()
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Text(fan.manualMode ? "Manual" : "Auto")
@@ -530,7 +625,7 @@ private struct DashboardProfileButton: View {
         Button(action: action) {
             HStack(spacing: 4) {
                 if isPending {
-                    ProgressView().scaleEffect(0.7)
+                    PendingIndicator(scale: 0.7)
                 } else if isActive {
                     Image(systemName: "checkmark").imageScale(.small)
                 }
@@ -555,7 +650,7 @@ private struct SensorRow: View {
         HStack {
             Text(reading.key)
                 .font(.system(.caption, design: .monospaced))
-                .foregroundStyle(.secondary)
+                .adaptiveSecondary()
             Spacer()
             Text(settings.temperatureUnit.display(reading.celsius))
                 .font(.system(.caption, design: .monospaced))
