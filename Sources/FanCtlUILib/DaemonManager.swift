@@ -61,7 +61,9 @@ public final class DaemonManager {
         let uid = getuid()
         let logPath = "/tmp/fanctld-\(uid).log"
         let pidPath = "/tmp/fanctld-\(uid).pid"
-        let script = "do shell script \"\(daemonPath) &> \(logPath) & echo $! > \(pidPath)\" with administrator privileges"
+        // Pass FANCTLD_SOCKET so the daemon listens on our user-writable path,
+        // not the default /var/run/fanctld.sock which requires root to create.
+        let script = "do shell script \"FANCTLD_SOCKET=\\\"\(socketPath)\\\" \(daemonPath) &> \(logPath) & echo $! > \(pidPath)\" with administrator privileges"
 
         let task = Process()
         task.launchPath = "/usr/bin/osascript"

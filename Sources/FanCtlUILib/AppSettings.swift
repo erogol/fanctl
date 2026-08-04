@@ -45,7 +45,7 @@ public final class AppSettings: ObservableObject {
 
     public var menuBarDisplay: MenuBarDisplayMode {
         get { MenuBarDisplayMode(rawValue: defaults.string(forKey: Keys.menuBarDisplay) ?? "") ?? .iconOnly }
-        set { defaults.set(newValue.rawValue, forKey: Keys.menuBarDisplay); objectWillChange.send() }
+        set { objectWillChange.send(); defaults.set(newValue.rawValue, forKey: Keys.menuBarDisplay) }
     }
 
     public var refreshInterval: TimeInterval {
@@ -55,14 +55,14 @@ public final class AppSettings: ObservableObject {
         }
         set {
             let value = newValue.isFinite && Self.supportedRefreshIntervals.contains(newValue) ? newValue : 2.0
-            defaults.set(value, forKey: Keys.refreshInterval)
             objectWillChange.send()
+            defaults.set(value, forKey: Keys.refreshInterval)
         }
     }
 
     public var temperatureUnit: TemperatureUnit {
         get { TemperatureUnit(rawValue: defaults.string(forKey: Keys.temperatureUnit) ?? "") ?? .celsius }
-        set { defaults.set(newValue.rawValue, forKey: Keys.temperatureUnit); objectWillChange.send() }
+        set { objectWillChange.send(); defaults.set(newValue.rawValue, forKey: Keys.temperatureUnit) }
     }
 
     // "system", "light", "dark"
@@ -73,14 +73,14 @@ public final class AppSettings: ObservableObject {
         }
         set {
             let value = Self.supportedAppearanceSchemes.contains(newValue) ? newValue : "system"
-            defaults.set(value, forKey: Keys.appearance)
             objectWillChange.send()
+            defaults.set(value, forKey: Keys.appearance)
         }
     }
 
     public var showDashboardAtLaunch: Bool {
         get { defaults.bool(forKey: Keys.showDashboard) }
-        set { defaults.set(newValue, forKey: Keys.showDashboard); objectWillChange.send() }
+        set { objectWillChange.send(); defaults.set(newValue, forKey: Keys.showDashboard) }
     }
 
     private enum Keys {

@@ -31,7 +31,7 @@ final class OffsetClock: @unchecked Sendable {
 //   fanctl-ui --render-fixture --mode menu --state manual \
 //             --appearance dark --output /tmp/menu_manual_dark.png
 //
-// Modes: menu, dashboard, dashboard-min, dashboard-narrow, settings, manual
+// Modes: menu, settings, manual (menu with the inline manual area expanded)
 // --age <seconds> ages the fetched status so stale states can be rendered.
 //
 // Exit codes: 0 ok, 1 error, 2 clipped (size-to-fit modes), 3 blank/transparent.
@@ -107,6 +107,12 @@ enum FixtureRenderer {
         let scheme: ColorScheme? = request.appearance == "dark" ? .dark
             : (request.appearance == "light" ? .light : nil)
 
+        // Pin the app-level appearance as well as the window's. NSColor lookups
+        // (e.g. .windowBackgroundColor) resolve against NSAppearance rather than
+        // SwiftUI's colorScheme, so this keeps renders byte-stable regardless of
+        // the host Mac's current theme or the user's saved preference.
+        NSApp.appearance = NSAppearance(named: request.appearance == "dark" ? .darkAqua : .aqua)
+
         let content: AnyView
         var requestedSize: NSSize
         let sizeToFitHeight: Bool
@@ -119,26 +125,6 @@ enum FixtureRenderer {
             sizeToFitHeight = true
             sizeToFitWidth = false
 
-        case "dashboard":
-            content = AnyView(DashboardView())
-            requestedSize = NSSize(width: 700, height: 620)
-            sizeToFitHeight = false
-            sizeToFitWidth = false
-
-        case "dashboard-min":
-            content = AnyView(DashboardView())
-            requestedSize = NSSize(width: 540, height: 480)
-            sizeToFitHeight = false
-            sizeToFitWidth = false
-
-        case "dashboard-narrow":
-            // Minimum supported width, natural height: exposes horizontal
-            // clipping that a fixed-height window would hide.
-            content = AnyView(DashboardView())
-            requestedSize = NSSize(width: 540, height: 480)
-            sizeToFitHeight = true
-            sizeToFitWidth = false
-
         case "settings":
             content = AnyView(SettingsView())
             requestedSize = NSSize(width: 500, height: 420)
@@ -146,13 +132,14 @@ enum FixtureRenderer {
             sizeToFitWidth = true
 
         case "manual":
-            content = AnyView(ManualControlsSheet())
-            requestedSize = NSSize(width: 420, height: 520)
+            // The popover with the inline manual area already expanded.
+            content = AnyView(MenuBarView(manualExpandedAtLaunch: true))
+            requestedSize = NSSize(width: 360, height: 600)
             sizeToFitHeight = true
-            sizeToFitWidth = true
+            sizeToFitWidth = false
 
         default:
-            fail("unknown mode '\(request.mode)' (menu, dashboard, dashboard-min, dashboard-narrow, settings, manual)")
+            fail("unknown mode '\(request.mode)' (menu, settings, manual)")
         }
 
         // An opaque background guarantees the snapshot has real pixels and makes

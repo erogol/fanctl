@@ -1,7 +1,50 @@
 import SwiftUI
 import AppKit
+import Combine
 import FanCtlUILib
 import FanCtlCore
+
+/// Applies the saved appearance preference at the AppKit level.
+///
+/// `NSApp.appearance` covers every window the process owns uniformly — the
+/// Settings window, its nested containers and the MenuBarExtra popover — which
+/// SwiftUI's per-view `.preferredColorScheme` does not: passing `nil` for
+/// "system" cannot clear a scheme already forced onto a nested container, so
+/// switching dark -> system used to leave stale dark content behind.
+@MainActor
+final class AppearanceController {
+    private let settings: AppSettings
+    private var cancellable: AnyCancellable?
+
+    init(settings: AppSettings) {
+        self.settings = settings
+        // Honour the persisted preference at launch. Deferred: NSApp does not
+        // exist yet while the App struct is being initialised, so applying
+        // synchronously here would trap on a nil implicitly-unwrapped NSApp.
+        Task { @MainActor [weak self] in self?.apply() }
+        // `objectWillChange` fires BEFORE the new value is stored, so hop onto a
+        // fresh main-actor job to read the value that was just written.
+        cancellable = settings.objectWillChange.sink { _ in
+            Task { @MainActor [weak self] in self?.apply() }
+        }
+    }
+
+    private func apply() {
+        // NSApp is an implicitly-unwrapped Optional that stays nil until AppKit
+        // has created the shared application.
+        guard NSApp != nil else { return }
+        NSApp.appearance = Self.appearance(for: settings.appearanceScheme)
+    }
+
+    /// "light" -> aqua, "dark" -> darkAqua, anything else -> nil (follow system).
+    static func appearance(for scheme: String) -> NSAppearance? {
+        switch scheme {
+        case "light": return NSAppearance(named: .aqua)
+        case "dark": return NSAppearance(named: .darkAqua)
+        default: return nil
+        }
+    }
+}
 
 @main
 struct FanCtlUIApp: App {
@@ -9,17 +52,15 @@ struct FanCtlUIApp: App {
     @StateObject private var model: AppModel
     @StateObject private var settings: AppSettings
     private let fixtureWindow: Bool
-    private let fixtureDashboardSize: NSSize?
     private let fixtureSettingsAppearance: String?
     private static var fixturePreviewWindow: NSWindow?
-    private static var fixtureDashboardWindow: NSWindow?
     private static var fixtureSettingsWindow: NSWindow?
     private static var fixtureSettingsDefaults: UserDefaults?
+    private static var appearanceController: AppearanceController?
     static var daemonManager: DaemonManager?
 
     init() {
         let args = ProcessInfo.processInfo.arguments
-        let dashboardSize = Self.fixtureDashboardSize(from: args)
         let settingsAppearance = Self.fixtureSettingsAppearance(from: args)
         // --fixture-appearance forces light/dark for ANY fixture window without
         // also opening the Settings window (deterministic screenshot QA).
@@ -38,6 +79,13 @@ struct FanCtlUIApp: App {
             s = AppSettings()
         }
 
+        // Drive NSApp.appearance from the saved preference (applies at launch and
+        // on every later change). Skipped in --render-fixture mode, where the
+        // renderer pins the app/window appearance to the requested value itself.
+        if !args.contains("--render-fixture") {
+            Self.appearanceController = AppearanceController(settings: s)
+        }
+
         // Offscreen render mode: draw one fixture view to PNG and exit.
         if let renderRequest = FixtureRenderer.parse(args) {
             DispatchQueue.main.async {
@@ -52,7 +100,6 @@ struct FanCtlUIApp: App {
         _settings = StateObject(wrappedValue: s)
         _model = StateObject(wrappedValue: m)
         fixtureWindow = args.contains("--fixture-window")
-        fixtureDashboardSize = dashboardSize
         fixtureSettingsAppearance = settingsAppearance
 
         // Auto-launch embedded daemon when running as a bundled .app
@@ -69,11 +116,6 @@ struct FanCtlUIApp: App {
         if fixtureWindow {
             DispatchQueue.main.async {
                 Self.showFixtureWindow(model: m, settings: s)
-            }
-        }
-        if let dashboardSize {
-            DispatchQueue.main.async {
-                Self.showFixtureDashboard(model: m, settings: s, contentSize: dashboardSize)
             }
         }
         if let settingsAppearance {
@@ -95,21 +137,10 @@ struct FanCtlUIApp: App {
         }
         .menuBarExtraStyle(.window)
 
-        Window("Dashboard", id: "dashboard") {
-            DashboardView()
-                .environmentObject(model)
-                .environmentObject(settings)
-                .preferredColorScheme(Self.colorScheme(for: settings.appearanceScheme))
-        }
-        .defaultSize(width: 700, height: 620)
-        .windowResizability(.contentMinSize)
-        .commandsRemoved()
-
         Settings {
             SettingsView()
                 .environmentObject(model)
                 .environmentObject(settings)
-                .preferredColorScheme(Self.colorScheme(for: settings.appearanceScheme))
         }
     }
 
@@ -150,39 +181,6 @@ struct FanCtlUIApp: App {
         window.makeKeyAndOrderFront(nil)
     }
 
-    private static func showFixtureDashboard(
-        model: AppModel,
-        settings: AppSettings,
-        contentSize: NSSize
-    ) {
-        let content = DashboardView()
-            .environmentObject(model)
-            .environmentObject(settings)
-            .preferredColorScheme(colorScheme(for: settings.appearanceScheme))
-            .frame(width: contentSize.width, height: contentSize.height)
-        let hostingView = NSHostingView(rootView: content)
-        hostingView.frame = NSRect(origin: .zero, size: contentSize)
-
-        let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: contentSize),
-            styleMask: [.titled, .closable, .miniaturizable],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = "fanctl Dashboard Fixture"
-        window.contentView = hostingView
-        window.contentMinSize = contentSize
-        window.contentMaxSize = contentSize
-        window.setContentSize(contentSize)
-        window.center()
-        fixtureDashboardWindow = window
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
-        window.setContentSize(contentSize)
-
-        Task { await model.fetchAll() }
-    }
-
     private static func showFixtureSettings(settings: AppSettings, appearance: String) {
         let contentSize = NSSize(width: 480, height: 430)
         let content = SettingsView()
@@ -212,20 +210,6 @@ struct FanCtlUIApp: App {
         fixtureSettingsWindow = window
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
-    }
-
-    private static func fixtureDashboardSize(from args: [String]) -> NSSize? {
-        guard let index = args.firstIndex(of: "--fixture-dashboard"),
-              index + 1 < args.count else { return nil }
-        let manualSheet = args.contains("--fixture-manual-controls")
-        switch args[index + 1] {
-        case "default":
-            return manualSheet
-                ? NSSize(width: 760, height: 700)
-                : NSSize(width: 700, height: 620)
-        case "minimum": return NSSize(width: 540, height: 480)
-        default: return nil
-        }
     }
 
     // Parses `--fixture-appearance <light|dark>`: forces the appearance of every
@@ -263,7 +247,6 @@ struct FanCtlUIApp: App {
             return FixtureTransport(state: state)
         }
         if args.contains("--fixture-window") ||
-            args.contains("--fixture-dashboard") ||
             args.contains("--fixture-settings") ||
             args.contains("--fixture-appearance") ||
             args.contains("--render-fixture") ||

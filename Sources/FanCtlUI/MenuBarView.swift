@@ -6,8 +6,12 @@ import FanCtlCore
 
 @MainActor
 struct MenuBarLabel: View {
-    let model: AppModel
-    let settings: AppSettings
+    // Observed, not plain stored properties: the MenuBarExtra label is hosted
+    // outside the normal window hierarchy, so it only re-renders when it
+    // subscribes to these objects itself. Without this, changing
+    // "Menu bar display" never updates the visible menu bar item.
+    @ObservedObject var model: AppModel
+    @ObservedObject var settings: AppSettings
 
     var body: some View {
         HStack(spacing: 4) {
@@ -39,8 +43,9 @@ struct MenuBarLabel: View {
             return settings.temperatureUnit.display(hottest.celsius)
         case .temperatureAndMode:
             let temp = settings.temperatureUnit.display(hottest.celsius)
-            let glyph = model.fanStatus?.controlMode.compactGlyph ?? ""
-            return "\(temp) \(glyph)"
+            guard let mode = model.fanStatus?.controlMode else { return temp }
+            // Middle dot keeps the mode token clear of the unit suffix.
+            return "\(temp) · \(mode.compactModeLabel)"
         }
     }
 
@@ -64,9 +69,14 @@ struct MenuBarLabel: View {
 struct MenuBarView: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var settings: AppSettings
-    @Environment(\.openWindow) private var openWindow
+    /// Renders the popover with the inline manual area already expanded
+    /// (fixture QA only).
+    var manualExpandedAtLaunch = ProcessInfo.processInfo.arguments
+        .contains("--fixture-manual-controls")
 
-    @State private var showManualControls = false
+    @State private var manualExpanded = false
+    @State private var targetRPM: Int = 0
+    @State private var showMaxConfirmation = false
     @State private var didStart = false
 
     var body: some View {
@@ -80,24 +90,28 @@ struct MenuBarView: View {
         .frame(width: 360)
         .fixedSize(horizontal: true, vertical: true)
         .motionSafeAnimation(value: model.fanStatus?.controlMode)
-        .preferredColorScheme(colorScheme)
-        .sheet(isPresented: $showManualControls) {
-            ManualControlsSheet()
-                .environmentObject(model)
-                .environmentObject(settings)
+        .confirmationDialog(
+            "Set every fan to its detected maximum?",
+            isPresented: $showMaxConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("Set Maximum", role: .destructive) {
+                Task { await model.sendCommand(.max) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Cooling will increase and the Mac may become loud. This mode persists after fanctl quits.")
         }
         .task {
             guard !didStart else { return }
             didStart = true
-            if ProcessInfo.processInfo.arguments.contains("--fixture-manual-controls") {
+            if manualExpandedAtLaunch {
                 await model.fetchAll()
-                showManualControls = true
+                manualExpanded = true
+                initRPM()
                 model.startPolling()
             } else {
                 model.start()
-            }
-            if settings.showDashboardAtLaunch {
-                openWindow(id: "dashboard")
             }
         }
     }
@@ -130,11 +144,6 @@ struct MenuBarView: View {
     private var modeTitleColor: Color {
         switch model.connectionState {
         case .disconnected: return .red
-        case .stale: return .orange
-        case .connected:
-            let mode = model.fanStatus?.controlMode
-            if case .automatic = mode { return .secondary }
-            return .orange
         default: return .secondary
         }
     }
@@ -146,8 +155,6 @@ struct MenuBarView: View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 0) {
                 if let parseError = model.statusParseError, model.fanStatus == nil {
-                    // fanctld answered, but unreadably, and there is no cached
-                    // status. Surface the error instead of an endless spinner.
                     statusErrorNotice(parseError)
                 } else {
                     switch model.connectionState {
@@ -214,25 +221,21 @@ struct MenuBarView: View {
 
     @ViewBuilder
     private var connectedBody: some View {
-        // Unreadable status response: writes are disabled, raw text in a disclosure.
         if let parseError = model.statusParseError {
             statusErrorNotice(parseError)
             Divider().padding(.horizontal, 16)
         }
 
-        // Stale data: label the age and say plainly that controls are disabled.
         if case .stale = model.connectionState {
             staleNotice
             Divider().padding(.horizontal, 16)
         }
 
-        // Last command failed or could not be verified.
         if let cmdError = model.commandError {
             commandErrorNotice(cmdError)
             Divider().padding(.horizontal, 16)
         }
 
-        // Thermal summary
         if let hottest = model.sensorStatus?.hottest {
             thermalSummary(hottest: hottest)
             Divider().padding(.horizontal, 16)
@@ -241,59 +244,45 @@ struct MenuBarView: View {
             Divider().padding(.horizontal, 16)
         }
 
-        // Persistence notice
         if let mode = model.fanStatus?.controlMode, mode.isNonAutomatic {
-            persistenceNotice
+            persistenceRow
             Divider().padding(.horizontal, 16)
         }
 
-        // Fan rows
         if let fans = model.fanStatus?.fans, !fans.isEmpty {
             SectionHeader(title: "FANS")
-            VStack(spacing: 0) {
+            VStack(spacing: 10) {
                 ForEach(fans, id: \.index) { fan in
-                    CompactFanRow(fan: fan, settings: settings)
+                    FanGauge(fan: fan, compact: true)
                 }
             }
+            .padding(.horizontal, Theme.inset)
+            .padding(.bottom, 8)
             Divider().padding(.horizontal, 16)
         } else if model.fanStatus != nil {
             noFansNotice
             Divider().padding(.horizontal, 16)
         }
 
-        // Profile picker
         profileSection
     }
 
     private func thermalSummary(hottest: TemperatureReading) -> some View {
-        let descriptor = ThermalDescriptor.from(celsius: hottest.celsius)
         let age = model.sensorStatus.map { model.now.timeIntervalSince($0.timestamp) }
-        return HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(settings.temperatureUnit.display(hottest.celsius))
-                        .font(.system(.body, design: .monospaced))
-                        .foregroundStyle(descriptor == .critical ? Color.red : .primary)
-                    Text(descriptor.rawValue)
-                        .font(.subheadline)
-                        .foregroundStyle(thermalDescriptorColor(descriptor))
-                }
-                Text("\(hottest.key) · \(ageLabel(age))")
-                    .font(.caption)
-                    .adaptiveSecondary()
-            }
-            Spacer()
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Hottest sensor: \(hottest.key) at \(settings.temperatureUnit.display(hottest.celsius)), \(descriptor.rawValue)")
+        return ThermalHero(
+            reading: hottest,
+            unit: settings.temperatureUnit,
+            age: age,
+            size: 30
+        )
+        .padding(.horizontal, Theme.inset)
+        .padding(.vertical, 8)
     }
 
     private var sensorWarning: some View {
         HStack(spacing: 6) {
             Image(systemName: "exclamationmark.triangle")
-                .foregroundStyle(.orange)
+                .adaptiveSecondary()
             Text("Sensor data unavailable")
                 .font(.caption)
                 .adaptiveSecondary()
@@ -338,7 +327,7 @@ struct MenuBarView: View {
             systemImage: "clock.badge.exclamationmark"
         )
         .font(.caption)
-        .foregroundStyle(.orange)
+        .adaptiveSecondary()
         .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 16)
         .padding(.vertical, 6)
@@ -375,25 +364,26 @@ struct MenuBarView: View {
         .accessibilityLabel("Command error: \(message). Last confirmed mode is unchanged.")
     }
 
-    private var persistenceNotice: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label("fanctld keeps this mode active after fanctl quits.", systemImage: "exclamationmark.triangle")
+    // Compact persistence warning: icon + text on left, small Return to Auto button on right
+    private var persistenceRow: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle")
+                .adaptiveSecondary()
                 .font(.caption)
-                .foregroundStyle(.orange)
-                .labelStyle(.titleAndIcon)
-
-            Button {
+            Text("Mode persists after quit")
+                .font(.caption)
+                .adaptiveSecondary()
+            Spacer()
+            Button("Auto") {
                 Task { await model.sendCommand(.auto) }
-            } label: {
-                Text("Return to Automatic Control")
-                    .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
             .disabled(!model.isWritable)
             .accessibilityHint("Returns all fans to macOS automatic control")
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+        .padding(.vertical, 6)
     }
 
     private var noFansNotice: some View {
@@ -407,19 +397,14 @@ struct MenuBarView: View {
     private var profileSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             SectionHeader(title: "PROFILE")
-            HStack(spacing: 8) {
-                ForEach(FanProfile.allCases, id: \.rawValue) { profile in
-                    ProfileButton(
-                        profile: profile,
-                        isActive: model.fanStatus?.activeProfile == profile,
-                        isEnabled: model.profilesEnabled,
-                        isPending: model.pendingCommand == .profile(profile)
-                    ) {
-                        Task { await model.sendCommand(.profile(profile)) }
-                    }
-                }
+            ProfilePicker(
+                active: model.fanStatus?.activeProfile,
+                isEnabled: model.profilesEnabled,
+                pending: pendingProfile
+            ) { profile in
+                Task { await model.sendCommand(.profile(profile)) }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, Theme.inset)
             if model.sensorsConfirmedAbsent {
                 Text("Profiles unavailable: fanctld reports no valid temperature sensors.")
                     .font(.caption)
@@ -433,22 +418,185 @@ struct MenuBarView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 16)
             }
+            manualSpeedArea
         }
         .padding(.vertical, 8)
+    }
+
+    // MARK: Manual speed (inline, collapsible)
+
+    private var manualSpeedArea: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                manualExpanded.toggle()
+                if manualExpanded { initRPM() }
+            } label: {
+                HStack(spacing: 6) {
+                    Text("Manual speed")
+                        .font(.subheadline)
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2)
+                        .rotationEffect(.degrees(manualExpanded ? 90 : 0))
+                        .adaptiveSecondary()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Manual speed")
+            .accessibilityHint("Sets one fixed speed for every fan")
+
+            if manualExpanded {
+                manualControls
+            }
+        }
+        .padding(.horizontal, Theme.inset)
+        .padding(.top, 6)
+        .motionSafeAnimation(value: manualExpanded)
+    }
+
+    @ViewBuilder
+    private var manualControls: some View {
+        switch rpmRange {
+        case .unavailable:
+            Text("No common speed across fans")
+                .font(.caption)
+                .adaptiveSecondary()
+
+        case .single(let value):
+            VStack(alignment: .leading, spacing: 10) {
+                rpmReadout(value, percent: nil)
+                Text("All fans support exactly \(formattedRPM(value)).")
+                    .font(.caption)
+                    .adaptiveSecondary()
+                manualActions(apply: value)
+            }
+
+        case .range(let range):
+            VStack(alignment: .leading, spacing: 10) {
+                rpmReadout(targetRPM, percent: percent(for: targetRPM, in: range))
+
+                VStack(spacing: 4) {
+                    Slider(
+                        value: Binding(
+                            get: { Double(targetRPM) },
+                            set: { targetRPM = Int($0.rounded()) }
+                        ),
+                        in: Double(range.lowerBound)...Double(range.upperBound)
+                    )
+                    .accessibilityLabel("Target RPM")
+                    .accessibilityValue("\(targetRPM) RPM")
+
+                    HStack {
+                        Text(rpmDigits(range.lowerBound))
+                        Spacer()
+                        Text(rpmDigits(range.upperBound))
+                    }
+                    .font(.caption2)
+                    .monospacedDigit()
+                    .adaptiveSecondary()
+                }
+
+                manualActions(apply: targetRPM)
+            }
+        }
+    }
+
+    private func rpmReadout(_ rpm: Int, percent: Int?) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(rpmDigits(rpm))
+                .font(.system(size: 26, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .contentTransition(.numericText())
+            Text("RPM")
+                .font(.caption)
+                .adaptiveSecondary()
+            Spacer(minLength: 6)
+            if let percent {
+                Text("\(percent)%")
+                    .font(.caption)
+                    .monospacedDigit()
+                    .adaptiveSecondary()
+            }
+        }
+    }
+
+    private func manualActions(apply rpm: Int) -> some View {
+        HStack(spacing: 12) {
+            Button("Apply") {
+                Task { await model.sendCommand(.set(rpm)) }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(!model.isWritable)
+
+            Button("Set Maximum…") { showMaxConfirmation = true }
+                .buttonStyle(.plain)
+                .font(.caption)
+                .adaptiveSecondary()
+                .disabled(!model.isWritable)
+                .accessibilityHint("Sets every fan to its detected maximum speed")
+
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var rpmRange: RPMRange {
+        model.fanStatus?.commonRPMRange ?? .unavailable
+    }
+
+    private func percent(for rpm: Int, in range: ClosedRange<Int>) -> Int {
+        let span = range.upperBound - range.lowerBound
+        guard span > 0 else { return 100 }
+        return Int(((Double(rpm - range.lowerBound) / Double(span)) * 100).rounded())
+    }
+
+    private func initRPM() {
+        switch rpmRange {
+        case .unavailable: break
+        case .single(let value): targetRPM = value
+        case .range(let range):
+            if let existing = model.fanStatus?.fans.first?.targetRPM, range.contains(existing) {
+                targetRPM = existing
+            } else {
+                targetRPM = (range.lowerBound + range.upperBound) / 2
+            }
+        }
     }
 
     // MARK: Footer
 
     private var popoverFooter: some View {
         VStack(spacing: 2) {
-            FooterButton("Manual Controls…") {
-                showManualControls = true
-            }
-            FooterButton("Open Dashboard", shortcut: KeyboardShortcut("d", modifiers: .command), glyph: "⌘D") {
-                openWindow(id: "dashboard")
-            }
-            FooterButton("Settings…", shortcut: KeyboardShortcut(",", modifiers: .command), glyph: "⌘,") {
-                openSettingsWindow()
+            // SettingsLink is the supported way to open the Settings scene from a
+            // MenuBarExtra (the showSettingsWindow: selector is unreliable for an
+            // agent app that is not frontmost). Styled to match FooterButton.
+            // The package still declares macOS 13, so the old selector remains
+            // as the pre-14 fallback.
+            if #available(macOS 14.0, *) {
+                SettingsLink {
+                    HStack(spacing: 8) {
+                        Text("Settings…")
+                        Spacer(minLength: 8)
+                        Text("⌘,")
+                            .adaptiveSecondary()
+                            .accessibilityHidden(true)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 3)
+                .keyboardShortcut(",", modifiers: .command)
+                .simultaneousGesture(TapGesture().onEnded {
+                    activateSettingsWindow()
+                })
+            } else {
+                FooterButton("Settings…", shortcut: KeyboardShortcut(",", modifiers: .command), glyph: "⌘,") {
+                    activateSettingsWindow()
+                    NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+                }
             }
 
             Divider().padding(.horizontal, 16).padding(.vertical, 2)
@@ -468,121 +616,27 @@ struct MenuBarView: View {
         .padding(.vertical, 4)
     }
 
+    private var pendingProfile: FanProfile? {
+        if case .profile(let p) = model.pendingCommand { return p }
+        return nil
+    }
+
     // MARK: Helpers
 
-    private var colorScheme: ColorScheme? {
-        switch settings.appearanceScheme {
-        case "light": return .light
-        case "dark": return .dark
-        default: return nil
+    /// Brings the agent app (and therefore the freshly opened Settings window)
+    /// to the front. The deferred pass covers the case where SettingsLink
+    /// creates the window after this gesture fires.
+    private func activateSettingsWindow() {
+        NSApp.activate(ignoringOtherApps: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            NSApp.activate(ignoringOtherApps: true)
+            NSApp.windows.first { $0.isVisible && $0.title == "Settings" }?
+                .makeKeyAndOrderFront(nil)
         }
-    }
-
-    private func ageLabel(_ age: TimeInterval?) -> String {
-        guard let age else { return "–" }
-        if age < 2 { return "updated now" }
-        return "updated \(Int(age))s ago"
-    }
-
-    private func thermalDescriptorColor(_ d: ThermalDescriptor) -> Color {
-        switch d {
-        case .normal: return .secondary
-        case .warm, .hot: return .orange
-        case .critical: return .red
-        }
-    }
-
-    private func openInstallInstructions() {
-        if let url = URL(string: "https://github.com/egolge/fanctl#installation") {
-            NSWorkspace.shared.open(url)
-        }
-    }
-
-    private func openSettingsWindow() {
-        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
     }
 }
 
 // MARK: - Supporting views
-
-private struct SectionHeader: View {
-    let title: String
-    var body: some View {
-        Text(title)
-            .font(.caption.weight(.semibold))
-            .adaptiveSecondary()
-            .padding(.horizontal, 16)
-            .padding(.top, 4)
-            .padding(.bottom, 2)
-    }
-}
-
-private struct CompactFanRow: View {
-    let fan: FanInfo
-    let settings: AppSettings
-
-    var body: some View {
-        HStack {
-            Text("Fan \(fan.index + 1)")
-                .font(.subheadline)
-            Spacer()
-            Group {
-                Text(formattedRPM(fan.actualRPM))
-                    .font(.system(.subheadline, design: .monospaced))
-                if fan.manualMode, fan.targetRPM != fan.actualRPM {
-                    Text("· target \(formattedRPM(fan.targetRPM))")
-                        .font(.caption)
-                        .adaptiveSecondary()
-                }
-            }
-            Text(fan.manualMode ? "Manual" : "Auto")
-                .font(.caption)
-                .foregroundStyle(fan.manualMode ? Color.orange : .secondary)
-                .frame(minWidth: 42, alignment: .trailing)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 4)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(fanAccessibilityLabel)
-    }
-
-    private var fanAccessibilityLabel: String {
-        let mode = fan.manualMode ? "manual" : "automatic"
-        return "Fan \(fan.index + 1): \(fan.actualRPM) RPM, target \(fan.targetRPM), range \(fan.minRPM)–\(fan.maxRPM), \(mode)"
-    }
-
-    private func formattedRPM(_ rpm: Int) -> String {
-        let f = NumberFormatter()
-        f.numberStyle = .decimal
-        return (f.string(from: NSNumber(value: rpm)) ?? "\(rpm)") + " RPM"
-    }
-}
-
-private struct ProfileButton: View {
-    let profile: FanProfile
-    let isActive: Bool
-    let isEnabled: Bool
-    let isPending: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                if isPending {
-                    PendingIndicator(scale: 0.7)
-                } else if isActive {
-                    Image(systemName: "checkmark").imageScale(.small)
-                }
-                Text(profile.rawValue.capitalized)
-            }
-            .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.bordered)
-        .tint(isActive ? .accentColor : nil)
-        .disabled(!isEnabled || isPending)
-        .accessibilityLabel("\(profile.rawValue.capitalized) profile\(isActive ? ", active" : "")")
-    }
-}
 
 private struct FooterButton: View {
     let title: String

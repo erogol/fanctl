@@ -112,17 +112,22 @@ public enum ControlMode: Equatable {
         }
     }
 
-    public var compactGlyph: String {
+    /// Short, lowercase mode token for the menu bar. Deliberately lowercase so
+    /// it can never be read as the uppercase temperature unit suffix
+    /// (the old single-letter "C" for the cool profile rendered as "46°C C").
+    public var compactModeLabel: String {
         switch self {
-        case .automatic: return "A"
-        case .profile(let p):
-            switch p {
-            case .quiet: return "Q"
-            case .balanced: return "B"
-            case .cool: return "C"
-            }
-        case .manual: return "M"
+        case .automatic: return "auto"
+        case .profile(let p): return Self.shortProfileName(p)
+        case .manual: return "man"
         }
+    }
+
+    /// Profile names lowercased, clipped to 4 characters when longer than 5,
+    /// so the whole menu bar string stays short.
+    private static func shortProfileName(_ profile: FanProfile) -> String {
+        let name = profile.rawValue.lowercased()
+        return name.count > 5 ? String(name.prefix(4)) : name
     }
 }
 

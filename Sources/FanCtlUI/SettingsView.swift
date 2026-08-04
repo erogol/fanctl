@@ -46,13 +46,6 @@ struct SettingsView: View {
                 Text("Light").tag("light")
                 Text("Dark").tag("dark")
             }
-
-            Toggle(isOn: Binding(
-                get: { settings.showDashboardAtLaunch },
-                set: { settings.showDashboardAtLaunch = $0 }
-            )) {
-                Text("Show Dashboard at launch")
-            }
         }
     }
 
