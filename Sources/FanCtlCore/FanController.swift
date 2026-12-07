@@ -82,12 +82,19 @@ public final class FanController {
         try enableManualMode(fan: fan)
         let targetKey = FanKeys.key(FanKeys.target, fan: fan)
         try write(targetKey, rpm)
-        sleep(0.1)
-        let actual = try backend.readInt(targetKey)
-        log("verify \(targetKey) expected=\(rpm) actual=\(actual)")
-        if abs(actual - rpm) > 5 {
-            throw FanCtlError.smcVerifyFailed(key: targetKey, expected: rpm, actual: actual)
+        // Apple Silicon SMC accepts the write but can return the old target for
+        // a short time. Poll up to 1 s before we report a failed write.
+        var actual = 0
+        for attempt in 1...10 {
+            sleep(0.1)
+            actual = try backend.readInt(targetKey)
+            if abs(actual - rpm) <= 5 {
+                log("verify \(targetKey) expected=\(rpm) actual=\(actual) after \(attempt * 100)ms")
+                return
+            }
         }
+        log("verify \(targetKey) expected=\(rpm) actual=\(actual) after 1000ms")
+        throw FanCtlError.smcVerifyFailed(key: targetKey, expected: rpm, actual: actual)
     }
 
     private func enableManualMode(fan: Int) throws {

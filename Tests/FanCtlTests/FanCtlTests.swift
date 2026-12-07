@@ -20,6 +20,41 @@ final class FakeSMCBackend: SMCBackend {
     }
 }
 
+/// Mimics Apple Silicon SMC: a target write is accepted, but reads return the
+/// old target for the next `staleReads` reads.
+final class SlowStickSMCBackend: SMCBackend {
+    var values: [String: Int]
+    private var pending: [String: (value: Int, readsLeft: Int)] = [:]
+    private let staleReads: Int
+
+    init(values: [String: Int], staleReads: Int) {
+        self.values = values
+        self.staleReads = staleReads
+    }
+
+    func readInt(_ key: String) throws -> Int {
+        if var p = pending[key] {
+            if p.readsLeft > 0 {
+                p.readsLeft -= 1
+                pending[key] = p
+            } else {
+                values[key] = p.value
+                pending[key] = nil
+            }
+        }
+        guard let value = values[key] else { throw FanCtlError.smc("missing key \(key)") }
+        return value
+    }
+
+    func writeInt(_ key: String, _ value: Int) throws {
+        if key.hasSuffix("Tg") {
+            pending[key] = (value, staleReads)
+        } else {
+            values[key] = value
+        }
+    }
+}
+
 final class FanCtlTests: XCTestCase {
     func testCommandParsing() throws {
         XCTAssertEqual(try CommandParser.parse([]), .help)
@@ -100,6 +135,19 @@ final class FanCtlTests: XCTestCase {
         XCTAssertTrue(output.contains("Fan 0: 2100 RPM"))
         XCTAssertTrue(output.contains("mode auto"))
         XCTAssertTrue(output.contains("mode manual"))
+    }
+
+    func testTargetVerifyWaitsForSlowSMC() throws {
+        let fake = SlowStickSMCBackend(values: twoFanBackend().values, staleReads: 3)
+        try FanController(backend: fake, sleep: { _ in }).setFan(index: 0, rpm: 6000)
+        XCTAssertEqual(fake.values["F0Tg"], 6000)
+    }
+
+    func testTargetVerifyFailsWhenValueNeverSticks() throws {
+        let fake = SlowStickSMCBackend(values: twoFanBackend().values, staleReads: 1000)
+        XCTAssertThrowsError(try FanController(backend: fake, sleep: { _ in }).setFan(index: 0, rpm: 6000)) { error in
+            XCTAssertEqual(error as? FanCtlError, .smcVerifyFailed(key: "F0Tg", expected: 6000, actual: 2200))
+        }
     }
 
     private func twoFanBackend() -> FakeSMCBackend {
